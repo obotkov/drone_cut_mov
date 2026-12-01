@@ -1,0 +1,336 @@
+"use strict";
+const $ = (s) => document.querySelector(s);
+const api = async (url, opt) => {
+  const r = await fetch(url, opt && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opt) });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+};
+const fmt = (t) => { t = Math.max(0, t || 0); const m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(1).padStart(4, "0")}`; };
+const enc = encodeURIComponent;
+
+const state = { cfg: null, dir: null, clip: null, segs: [], loopSeg: null, lutTex: null, lutName: "" };
+
+// ---------------- WebGL: видео + 3D LUT ----------------
+const canvas = $("#canvas"), video = $("#video");
+const gl = canvas.getContext("webgl2", { premultipliedAlpha: false });
+let prog, vidTex, lutTex;
+function initGL() {
+  if (!gl) { alert("Нужен браузер с WebGL2 (Safari 15+, Chrome)"); return; }
+  const vs = `#version 300 es
+  in vec2 p; out vec2 uv; void main(){ uv = vec2((p.x+1.)/2., 1.-(p.y+1.)/2.); gl_Position = vec4(p,0,1); }`;
+  const fs = `#version 300 es
+  precision highp float; precision highp sampler3D;
+  in vec2 uv; out vec4 o; uniform sampler2D v; uniform sampler3D lut; uniform float n; uniform int on; uniform float split;
+  void main(){
+    vec3 c = texture(v, uv).rgb;
+    bool apply = on == 1 && uv.x >= split;
+    if (apply) c = texture(lut, c * ((n - 1.) / n) + .5 / n).rgb;
+    if (split > 0. && abs(uv.x - split) < .0015) c = vec3(1.);
+    o = vec4(c, 1.);
+  }`;
+  const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; };
+  prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
+  gl.useProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  vidTex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vidTex);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  gl.uniform1i(gl.getUniformLocation(prog, "v"), 0);
+  gl.uniform1i(gl.getUniformLocation(prog, "lut"), 1);
+}
+function parseCube(text) {
+  let n = 0; const vals = []; let min = [0, 0, 0], max = [1, 1, 1];
+  for (const line of text.split(/\r?\n/)) {
+    const l = line.trim(); if (!l || l[0] === "#") continue;
+    if (l.startsWith("LUT_3D_SIZE")) n = +l.split(/\s+/)[1];
+    else if (l.startsWith("DOMAIN_MIN")) min = l.split(/\s+/).slice(1).map(Number);
+    else if (l.startsWith("DOMAIN_MAX")) max = l.split(/\s+/).slice(1).map(Number);
+    else if (/^[-\d.]/.test(l)) { const p = l.split(/\s+/); vals.push(+p[0], +p[1], +p[2]); }
+  }
+  const data = new Uint8Array(n * n * n * 4);
+  for (let i = 0; i < n * n * n; i++) {
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.max(0, Math.min(255, Math.round((vals[i * 3 + c] - min[c]) / (max[c] - min[c]) * 255)));
+    data[i * 4 + 3] = 255;
+  }
+  return { n, data };
+}
+async function loadLut(name) {
+  state.lutName = name;
+  if (!name) { state.lutTex = null; draw(); return; }
+  const { n, data } = parseCube(await (await fetch(`/api/lut/${enc(name)}`)).text());
+  if (!lutTex) lutTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, lutTex);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.activeTexture(gl.TEXTURE0);
+  state.lutTex = { n }; draw();
+}
+function draw() {
+  if (!gl || !video.videoWidth) return;
+  if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; $("#stage").style.aspectRatio = `${video.videoWidth}/${video.videoHeight}`; }
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.bindTexture(gl.TEXTURE_2D, vidTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
+  const on = state.lutTex && $("#lutOn").checked ? 1 : 0;
+  gl.uniform1i(gl.getUniformLocation(prog, "on"), on);
+  gl.uniform1f(gl.getUniformLocation(prog, "n"), state.lutTex ? state.lutTex.n : 2);
+  gl.uniform1f(gl.getUniformLocation(prog, "split"), on && $("#compare").checked ? 0.5 : 0.0);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+function loop() {
+  if (!video.paused || loop.dirty) { draw(); tick(); loop.dirty = false; }
+  requestAnimationFrame(loop);
+}
+
+// ---------------- браузер файлов ----------------
+async function browse(path) {
+  const d = await api(`/api/browse${path ? `?path=${enc(path)}` : ""}`);
+  state.dir = d;
+  const cr = $("#crumbs"); cr.innerHTML = "";
+  const home = document.createElement("a"); home.textContent = "⌂ корни"; home.onclick = () => browse(null); cr.append(home);
+  if (d.path) { cr.append(" / " + d.path); }
+  if (d.parent) { const up = document.createElement("a"); up.textContent = "  ↑ вверх"; up.onclick = () => browse(d.parent); cr.append(up); }
+  $("#dirs").innerHTML = ""; $("#clips").innerHTML = "";
+  for (const x of d.dirs) { const li = document.createElement("li"); li.textContent = x.name; li.onclick = () => browse(x.path); $("#dirs").append(li); }
+  for (const c of d.clips) $("#clips").append(clipItem(c));
+  $("#analyzeFolder").disabled = !d.path || !d.clips.length;
+  localStorageSet("dir", d.path || "");
+}
+function clipItem(c) {
+  const li = document.createElement("li"); li.dataset.path = c.path;
+  if (state.clip && state.clip.path === c.path) li.classList.add("active");
+  const s = c.summary;
+  let tags = "";
+  if (c.analyzing) tags += `<span class="tag">анализ…</span>`;
+  else if (s) {
+    tags += `<span class="tag g">${s.segments} сегм · ${Math.round(s.usable_s)}с</span>`;
+    for (const [k, v] of Object.entries(s.defects_pct)) if (v >= 3) tags += `<span class="tag ${k === "shake" ? "r" : k === "turn" ? "o" : "y"}">${DEF[k]?.label || k} ${v}%</span>`;
+  } else tags += `<span class="tag">не проверен</span>`;
+  if (!c.has_srt) tags += `<span class="tag">без SRT</span>`;
+  li.innerHTML = `<img loading="lazy" src="/api/thumb?path=${enc(c.path)}&t=2"><div class="ci"><div class="cn">${c.name}</div><div class="cs">${tags}</div></div>`;
+  li.onclick = () => openClip(c.path);
+  return li;
+}
+
+// ---------------- клип ----------------
+const DEF = {
+  shake: { label: "тряска", color: "--shake" }, turn: { label: "поворот", color: "--turn" },
+  overexposed: { label: "засвет", color: "--over" }, exposure_jump: { label: "скачок экспозиции", color: "--over" },
+  underexposed: { label: "провал в тени", color: "--blur" }, blur: { label: "мыло", color: "--blur" },
+};
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+async function openClip(path) {
+  const c = await api(`/api/clip?path=${enc(path)}`);
+  state.clip = c; state.loopSeg = null;
+  document.querySelectorAll("#clips li").forEach((li) => li.classList.toggle("active", li.dataset.path === path));
+  $("#empty").hidden = true; $("#clipView").hidden = false;
+  $("#clipName").textContent = c.name;
+  const m = c.meta;
+  const color = c.analysis?.color_md;
+  $("#clipMeta").textContent = `${m.width}×${m.height} · ${m.fps.toFixed(2)} fps · ${m.codec} ${m.pix_fmt || ""} · ${fmt(m.duration)} · ${m.size > 1e9 ? (m.size / 1e9).toFixed(2) + " ГБ" : (m.size / 1e6).toFixed(0) + " МБ"}${color ? " · " + color : ""}`;
+  // для лог-профиля сразу предлагаем «сочный» LUT
+  if (color && /log/i.test(color) && !state.lutName && state.cfg.luts.includes("dlog_vivid.cube")) { $("#lut").value = "dlog_vivid.cube"; loadLut("dlog_vivid.cube"); }
+  setSource();
+  const a = c.analysis;
+  $("#noAnalysis").hidden = !!a; $("#panels").hidden = !a;
+  state.segs = a ? a.segments.map((s) => ({ ...s, on: true })) : [];
+  renderSegs(); renderDefects(); renderThresholds(); drawTimeline();
+}
+function setSource() {
+  const c = state.clip; if (!c) return;
+  const useProxy = $("#source").value === "proxy" && c.proxy;
+  const t = video.currentTime || 0;
+  video.src = `/api/media?path=${enc(useProxy ? c.proxy : c.path)}`;
+  video.addEventListener("loadeddata", () => { video.currentTime = t; draw(); }, { once: true });
+}
+
+// ---------------- таймлайн ----------------
+const tl = $("#timeline");
+function drawTimeline() {
+  const a = state.clip?.analysis; const dur = state.clip?.meta.duration || video.duration || 1;
+  const dpr = window.devicePixelRatio || 1;
+  tl.width = tl.clientWidth * dpr; tl.height = tl.clientHeight * dpr;
+  const ctx = tl.getContext("2d"); ctx.scale(dpr, dpr);
+  const W = tl.clientWidth, H = tl.clientHeight;
+  ctx.clearRect(0, 0, W, H);
+  const x = (t) => (t / dur) * W;
+  // полосы: сегменты (верх), дефекты (ряды), графики
+  const rows = [["segments", 0, 18], ["shake", 22, 10], ["turn", 34, 10], ["over", 46, 10], ["blur", 58, 10]];
+  ctx.font = "10px sans-serif"; ctx.fillStyle = css("--muted");
+  if (a) {
+    for (const s of state.segs) {
+      ctx.fillStyle = s.on ? css("--good") : "#2f5e48";
+      ctx.fillRect(x(s.start), 2, Math.max(2, x(s.end) - x(s.start)), 16);
+    }
+    for (const d of a.defects) {
+      const row = d.kind === "shake" ? rows[1] : d.kind === "turn" ? rows[2] : (d.kind === "overexposed" || d.kind === "exposure_jump") ? rows[3] : rows[4];
+      ctx.fillStyle = css(DEF[d.kind]?.color || "--muted");
+      ctx.fillRect(x(d.start), row[1], Math.max(2, x(d.end) - x(d.start)), row[2]);
+    }
+    // графики тряски и панорамы, нормированные по порогу (линия порога = 1)
+    const th = a.thresholds, top = 72, h = H - top - 4;
+    const plot = (key, norm, color) => {
+      const v = a[key]; if (!v) return;
+      ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.beginPath();
+      v.forEach((y, i) => { const yy = top + h - Math.min(2, (y || 0) / norm) / 2 * h; i ? ctx.lineTo(x(a.t[i] + th.step / 2), yy) : ctx.moveTo(0, yy); });
+      ctx.stroke();
+    };
+    ctx.strokeStyle = "#ffffff22"; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(0, top + h / 2); ctx.lineTo(W, top + h / 2); ctx.stroke(); ctx.setLineDash([]);
+    plot("shake", th.shake_pct, css("--shake"));
+    plot("pan", th.pan_pct_s, css("--turn"));
+    plot("clip", th.clip_frac, css("--over"));
+    ctx.fillStyle = css("--muted"); ctx.fillText("порог", 4, top + h / 2 - 3);
+  }
+  // playhead
+  ctx.fillStyle = "#fff"; ctx.fillRect(x(video.currentTime || 0) - 0.5, 0, 1.5, H);
+}
+tl.addEventListener("click", (e) => {
+  const r = tl.getBoundingClientRect(); const dur = state.clip?.meta.duration || video.duration;
+  video.currentTime = ((e.clientX - r.left) / r.width) * dur; state.loopSeg = null; renderSegs();
+});
+
+function tick() {
+  $("#time").textContent = `${fmt(video.currentTime)} / ${fmt(video.duration)}`;
+  $("#play").textContent = video.paused ? "▶" : "❚❚";
+  const ls = state.loopSeg;
+  if (ls && video.currentTime >= ls.end) video.currentTime = ls.start;
+  drawTimeline();
+}
+video.addEventListener("timeupdate", tick);
+video.addEventListener("seeked", () => { loop.dirty = true; });
+video.addEventListener("loadeddata", () => { loop.dirty = true; });
+
+// ---------------- сегменты ----------------
+function renderSegs() {
+  const tb = $("#segTable tbody"); tb.innerHTML = "";
+  state.segs.forEach((s, i) => {
+    const tr = document.createElement("tr"); if (state.loopSeg === s) tr.className = "playing";
+    const cls = s.score >= 80 ? "hi" : s.score >= 60 ? "mid" : "lo";
+    tr.innerHTML = `<td><input type="checkbox" ${s.on ? "checked" : ""}></td><td>${i + 1}</td>
+      <td><input type="number" step="0.1" value="${s.start.toFixed(1)}"></td><td><input type="number" step="0.1" value="${s.end.toFixed(1)}"></td>
+      <td class="mono">${(s.end - s.start).toFixed(1)}с</td><td class="score ${cls}">${s.score ?? "—"}</td>
+      <td><button title="Проиграть по кругу">▶</button> <button title="Удалить">✕</button></td>`;
+    const [chk, st, en] = tr.querySelectorAll("input");
+    chk.onchange = () => { s.on = chk.checked; drawTimeline(); updSummary(); };
+    st.onchange = () => { s.start = +st.value; renderSegs(); };
+    en.onchange = () => { s.end = +en.value; renderSegs(); };
+    const [pl, del] = tr.querySelectorAll("button");
+    pl.onclick = () => { state.loopSeg = s; video.currentTime = s.start; video.play(); renderSegs(); };
+    del.onclick = () => { state.segs.splice(i, 1); renderSegs(); };
+    tb.append(tr);
+  });
+  updSummary(); drawTimeline();
+}
+function updSummary() {
+  const on = state.segs.filter((s) => s.on);
+  $("#segSummary").textContent = `${on.length} из ${state.segs.length} · ${on.reduce((a, s) => a + s.end - s.start, 0).toFixed(1)} с`;
+}
+$("#segAll").onchange = (e) => { state.segs.forEach((s) => (s.on = e.target.checked)); renderSegs(); };
+$("#addSeg").onclick = () => {
+  const t = video.currentTime, d = state.clip.meta.duration;
+  state.segs.push({ start: Math.max(0, t - 5), end: Math.min(d, t + 5), score: null, on: true });
+  state.segs.sort((a, b) => a.start - b.start); renderSegs();
+};
+function renderDefects() {
+  const ul = $("#defects"); ul.innerHTML = "";
+  const a = state.clip.analysis; if (!a) return;
+  if (!a.defects.length) ul.innerHTML = `<li class="muted">Брака не найдено</li>`;
+  for (const d of a.defects) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="dot" style="background:var(${DEF[d.kind]?.color || "--muted"})"></span>${DEF[d.kind]?.label || d.kind} <span class="mono muted">${fmt(d.start)}–${fmt(d.end)}</span>`;
+    li.onclick = () => { video.currentTime = d.start; };
+    ul.append(li);
+  }
+}
+const TH_LABELS = {
+  shake_pct: "тряска, % кадра", pan_pct_s: "панорама, %/с", pan_accel_pct_s2: "рывок, %/с²", roll_deg_s: "крен, °/с",
+  course_deg_s: "поворот по GPS, °/с", gimbal_deg_s: "подвес, °/с", clip_frac: "доля засвета", luma_jump: "скачок яркости",
+  blur_rel: "мыло (доля медианы)", min_len: "мин. длина, с", max_len: "макс. длина, с", trim: "отступ, с",
+};
+function renderThresholds() {
+  const box = $("#thresholds"); box.innerHTML = "";
+  const th = state.clip.analysis?.thresholds || state.cfg.thresholds;
+  for (const [k, label] of Object.entries(TH_LABELS)) {
+    const l = document.createElement("label"); l.textContent = label;
+    const i = document.createElement("input"); i.type = "number"; i.step = "any"; i.value = th[k]; i.dataset.k = k;
+    box.append(l, i);
+  }
+}
+$("#resegment").onclick = async () => {
+  const thresholds = {}; document.querySelectorAll("#thresholds input").forEach((i) => (thresholds[i.dataset.k] = +i.value));
+  const r = await api("/api/resegment", { paths: [state.clip.path], thresholds });
+  state.clip.analysis = r.analysis; state.segs = r.analysis.segments.map((s) => ({ ...s, on: true }));
+  renderSegs(); renderDefects();
+};
+
+// ---------------- анализ / экспорт / задачи ----------------
+$("#analyzeOne").onclick = async () => { await api("/api/analyze", { paths: [state.clip.path], force: true }); $("#analyzeOne").disabled = true; pollJobs(); };
+$("#analyzeFolder").onclick = async () => { const r = await api("/api/analyze", { folder: state.dir.path }); if (!r.jobs.length) alert("Все клипы уже проанализированы"); pollJobs(); browse(state.dir.path); };
+$("#exportBtn").onclick = async () => {
+  const segs = state.segs.filter((s) => s.on).map(({ start, end }) => ({ start, end }));
+  if (!segs.length) return alert("Не выбрано ни одного сегмента");
+  const r = await api("/api/export", { path: state.clip.path, segments: segs, codec: $("#codec").value, lut: $("#exportLut").value || null, stabilize: $("#stabilize").checked });
+  pollJobs(); console.log("export to", r.out_dir);
+};
+let lastActive = 0;
+async function pollJobs() {
+  const jobs = await api("/api/jobs");
+  const ul = $("#jobs ul"); ul.innerHTML = "";
+  const active = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  $("#jobCount").textContent = active ? `· в работе ${active}` : "";
+  $("#jobs").classList.toggle("hidden", !jobs.length);
+  if (active && !lastActive) $("#jobs").classList.remove("collapsed");
+  for (const j of jobs.slice(0, 30)) {
+    const li = document.createElement("li");
+    const name = j.kind === "analyze" ? "анализ " + j.title.split("/").pop() : "экспорт " + j.title;
+    const st = { queued: "в очереди", running: "идёт…", done: "готово", error: "ошибка" }[j.status];
+    li.innerHTML = `<span class="st ${j.status}">${st}</span>${name}` +
+      (j.error ? `<div class="err">${j.error.slice(0, 300)}</div>` : "") +
+      (j.result?.file ? `<div class="file">${j.result.file} · ${(j.result.size / 1e6).toFixed(1)} МБ</div>` : "");
+    ul.append(li);
+  }
+  // анализ закончился — обновим список и открытый клип
+  if (lastActive && active < lastActive) {
+    if (state.dir?.path) browse(state.dir.path);
+    if (state.clip) { const was = !!state.clip.analysis; const c = await api(`/api/clip?path=${enc(state.clip.path)}`); if (!was && c.analysis) openClip(state.clip.path); }
+  }
+  lastActive = active;
+  if (active) setTimeout(pollJobs, 1500);
+}
+
+// ---------------- управление ----------------
+$("#jobs .jobs-h").onclick = () => $("#jobs").classList.toggle("collapsed");
+$("#play").onclick = () => (video.paused ? video.play() : video.pause());
+$("#source").onchange = setSource;
+$("#lut").onchange = (e) => { loadLut(e.target.value); localStorageSet("lut", e.target.value); };
+$("#lutOn").onchange = draw; $("#compare").onchange = () => { $("#compareLabel").hidden = !$("#compare").checked; draw(); };
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); $("#play").click(); }
+  else if (e.key === "l" || e.key === "д") { $("#lutOn").click(); }
+  else if (e.key === "c" || e.key === "с") { $("#compare").click(); }
+  else if (e.key === "ArrowRight") video.currentTime += e.shiftKey ? 5 : 1 / 30 * 5;
+  else if (e.key === "ArrowLeft") video.currentTime -= e.shiftKey ? 5 : 1 / 30 * 5;
+});
+window.addEventListener("resize", drawTimeline);
+function localStorageSet(k, v) { try { localStorage.setItem("dr_" + k, v); } catch {} }
+function localStorageGet(k) { try { return localStorage.getItem("dr_" + k); } catch { return null; } }
+
+(async function init() {
+  initGL();
+  state.cfg = await api("/api/config");
+  $("#gpu").textContent = state.cfg.gpu ? "GPU: NVENC" : "GPU нет — CPU";
+  $("#gpu").classList.toggle("on", state.cfg.gpu);
+  for (const l of state.cfg.luts) { $("#lut").add(new Option(l.replace(".cube", ""), l)); $("#exportLut").add(new Option(l.replace(".cube", ""), l)); }
+  const labels = { h264: "H.264 MP4 (NVENC)", hevc10: "HEVC 10-bit MOV (NVENC)", prores: "ProRes 422 HQ (CPU)" };
+  for (const c of state.cfg.codecs) $("#codec").add(new Option(labels[c] || c, c));
+  const savedLut = localStorageGet("lut"); if (savedLut && state.cfg.luts.includes(savedLut)) { $("#lut").value = savedLut; loadLut(savedLut); }
+  loop();
+  const saved = localStorageGet("dir");
+  try { await browse(saved || (state.cfg.roots.length === 1 ? state.cfg.roots[0] : null)); } catch { await browse(null); }
+  pollJobs();
+})();

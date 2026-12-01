@@ -1,0 +1,34 @@
+# Fedora + Docker CE + nvidia-container-toolkit.
+# Для Podman см. README (раздел «Podman вместо Docker»).
+services:
+  drone-review:
+    build: .
+    image: drone-review:latest
+    container_name: drone-review
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      MEDIA_ROOTS: /footage/nas:/footage/mac
+      DATA_DIR: /data
+      EXPORT_DIR: /exports
+      HWACCEL: auto
+    volumes:
+      # Исходники — только чтение. Слева пути на Fedora, куда смонтированы шары.
+      - /mnt/nas/drone:/footage/nas:ro
+      - /mnt/mac/drone:/footage/mac:ro
+      # Куда класть готовую нарезку (можно тоже на NAS)
+      - /mnt/nas/drone/_stock:/exports
+      # Кэш анализа и превью — на локальный SSD
+      - ./data:/data
+      # Сюда можно положить официальные LUT DJI (.cube)
+      - ./luts:/app/luts
+    security_opt:
+      - label=disable   # SELinux на Fedora: иначе контейнер не видит NFS/SMB-маунты
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, video, compute, utility]

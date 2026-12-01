@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drone Review</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">Drone Review</div>
+  <div id="gpu" class="badge">…</div>
+  <div class="spacer"></div>
+  <button id="analyzeFolder" title="Проанализировать все клипы в текущей папке">Анализ папки</button>
+</header>
+
+<main>
+  <aside id="browser">
+    <div id="crumbs"></div>
+    <ul id="dirs"></ul>
+    <ul id="clips"></ul>
+  </aside>
+
+  <section id="viewer">
+    <div id="empty" class="empty">Выберите клип слева</div>
+    <div id="clipView" hidden>
+      <div class="titlebar">
+        <h2 id="clipName"></h2>
+        <span id="clipMeta" class="muted"></span>
+      </div>
+
+      <div id="stage">
+        <canvas id="canvas"></canvas>
+        <video id="video" playsinline muted preload="auto" crossorigin="anonymous"></video>
+        <div id="compareLabel" hidden><span>оригинал</span><span>LUT</span></div>
+      </div>
+
+      <div class="controls">
+        <button id="play" title="Пробел">▶</button>
+        <span id="time" class="mono">0:00.0 / 0:00.0</span>
+        <div class="spacer"></div>
+        <label>Источник
+          <select id="source"><option value="proxy">LRF-прокси (быстро)</option><option value="video">Оригинал MP4</option></select>
+        </label>
+        <label>Профиль
+          <select id="lut"><option value="">— без LUT —</option></select>
+        </label>
+        <label class="chk"><input type="checkbox" id="lutOn" checked> LUT <kbd>L</kbd></label>
+        <label class="chk"><input type="checkbox" id="compare"> до/после <kbd>C</kbd></label>
+      </div>
+
+      <div id="tlWrap">
+        <canvas id="timeline" height="150"></canvas>
+        <div class="legend">
+          <span class="lg seg">годный сегмент</span>
+          <span class="lg shake">тряска</span>
+          <span class="lg turn">резкий поворот</span>
+          <span class="lg over">засвет / скачок экспозиции</span>
+          <span class="lg blur">мыло / провал</span>
+        </div>
+      </div>
+
+      <div id="noAnalysis" class="notice" hidden>
+        Клип ещё не проанализирован. <button id="analyzeOne">Анализировать</button>
+      </div>
+
+      <div id="panels" hidden>
+        <div class="panel">
+          <div class="panel-h">
+            <h3>Сегменты для стоков</h3>
+            <span id="segSummary" class="muted"></span>
+          </div>
+          <table id="segTable">
+            <thead><tr><th><input type="checkbox" id="segAll" checked></th><th>#</th><th>Начало</th><th>Конец</th><th>Длина</th><th>Оценка</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="row">
+            <button id="addSeg" title="Добавить сегмент вокруг текущей позиции">+ сегмент</button>
+          </div>
+          <div class="export">
+            <label>Кодек <select id="codec"></select></label>
+            <label>LUT при экспорте <select id="exportLut"><option value="">нет (как снято)</option></select></label>
+            <label class="chk"><input type="checkbox" id="stabilize"> стабилизация</label>
+            <button id="exportBtn" class="primary">Экспорт выбранных</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-h"><h3>Брак</h3></div>
+          <ul id="defects"></ul>
+          <details>
+            <summary>Пороги</summary>
+            <div id="thresholds"></div>
+            <button id="resegment">Пересчитать сегменты</button>
+          </details>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="jobs" class="collapsed hidden"><div class="jobs-h">Задачи <span id="jobCount"></span> ▾</div><ul></ul></div>
+<script src="app.js"></script>
+</body>
+</html>
