@@ -86,16 +86,39 @@ function loop() {
 }
 
 // ---------------- браузер файлов ----------------
+const baseName = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
+function renderRootTabs(d) {
+  const box = $("#rootTabs"); box.innerHTML = "";
+  const roots = state.cfg.roots;
+  if (roots.length < 2) return;
+  for (const r of roots) {
+    const b = document.createElement("button"); b.textContent = baseName(r); b.title = r;
+    if (d.root === r) b.className = "active";
+    b.onclick = () => browse(r); box.append(b);
+  }
+}
 async function browse(path) {
   const d = await api(`/api/browse${path ? `?path=${enc(path)}` : ""}`);
   state.dir = d;
+  renderRootTabs(d);
   const cr = $("#crumbs"); cr.innerHTML = "";
-  const home = document.createElement("a"); home.textContent = "⌂ корни"; home.onclick = () => browse(null); cr.append(home);
-  if (d.path) { cr.append(" / " + d.path); }
-  if (d.parent) { const up = document.createElement("a"); up.textContent = "  ↑ вверх"; up.onclick = () => browse(d.parent); cr.append(up); }
+  if (d.path && d.root) {
+    // хлебные крошки относительно корня: Videos / 2026 / Январь
+    const rel = d.path.slice(d.root.length).split("/").filter(Boolean);
+    const mk = (label, target) => { const a = document.createElement("a"); a.textContent = label; a.onclick = () => browse(target); return a; };
+    cr.append(mk(baseName(d.root), d.root));
+    let acc = d.root;
+    for (const part of rel) { acc += "/" + part; cr.append(" / ", mk(part, acc)); }
+  } else if (state.cfg.roots.length) cr.textContent = "Папки с видео";
   $("#dirs").innerHTML = ""; $("#clips").innerHTML = "";
-  for (const x of d.dirs) { const li = document.createElement("li"); li.textContent = x.name; li.onclick = () => browse(x.path); $("#dirs").append(li); }
+  for (const x of d.dirs) { const li = document.createElement("li"); li.textContent = d.path ? x.name : x.path; li.title = x.path; li.onclick = () => browse(x.path); $("#dirs").append(li); }
   for (const c of d.clips) $("#clips").append(clipItem(c));
+  if (!state.cfg.roots.length) {
+    $("#clips").innerHTML = `<li class="empty-list" style="border:none;background:none;cursor:default">Папка с видео не выбрана.<br><br><button class="primary" id="pickFirst">Выбрать папку</button></li>`;
+    $("#pickFirst").onclick = openFolders;
+  } else if (d.path && !d.clips.length && !d.dirs.length) {
+    $("#clips").innerHTML = `<li class="empty-list" style="border:none;background:none;cursor:default">В этой папке нет видео</li>`;
+  }
   $("#analyzeFolder").disabled = !d.path || !d.clips.length;
   localStorageSet("dir", d.path || "");
 }
@@ -163,7 +186,7 @@ function drawTimeline() {
   ctx.font = "10px sans-serif"; ctx.fillStyle = css("--muted");
   if (a) {
     for (const s of state.segs) {
-      ctx.fillStyle = s.on ? css("--good") : "#2f5e48";
+      ctx.fillStyle = s.on ? css("--good") : css("--good-dim");
       ctx.fillRect(x(s.start), 2, Math.max(2, x(s.end) - x(s.start)), 16);
     }
     for (const d of a.defects) {
@@ -179,14 +202,14 @@ function drawTimeline() {
       v.forEach((y, i) => { const yy = top + h - Math.min(2, (y || 0) / norm) / 2 * h; i ? ctx.lineTo(x(a.t[i] + th.step / 2), yy) : ctx.moveTo(0, yy); });
       ctx.stroke();
     };
-    ctx.strokeStyle = "#ffffff22"; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(0, top + h / 2); ctx.lineTo(W, top + h / 2); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(0,0,0,.18)"; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(0, top + h / 2); ctx.lineTo(W, top + h / 2); ctx.stroke(); ctx.setLineDash([]);
     plot("shake", th.shake_pct, css("--shake"));
     plot("pan", th.pan_pct_s, css("--turn"));
     plot("clip", th.clip_frac, css("--over"));
     ctx.fillStyle = css("--muted"); ctx.fillText("порог", 4, top + h / 2 - 3);
   }
   // playhead
-  ctx.fillStyle = "#fff"; ctx.fillRect(x(video.currentTime || 0) - 0.5, 0, 1.5, H);
+  ctx.fillStyle = "#000"; ctx.fillRect(x(video.currentTime || 0) - 0.5, 0, 1.5, H);
 }
 tl.addEventListener("click", (e) => {
   const r = tl.getBoundingClientRect(); const dur = state.clip?.meta.duration || video.duration;
@@ -320,17 +343,84 @@ window.addEventListener("resize", drawTimeline);
 function localStorageSet(k, v) { try { localStorage.setItem("dr_" + k, v); } catch {} }
 function localStorageGet(k) { try { return localStorage.getItem("dr_" + k); } catch { return null; } }
 
+// ---------------- выбор папок ----------------
+const dlg = $("#foldersDlg");
+let fsCur = null;
+function renderFolderLists() {
+  const ul = $("#rootList"); ul.innerHTML = "";
+  if (!state.cfg.roots.length) ul.innerHTML = `<li class="muted small">Пока ни одной — выберите папку ниже</li>`;
+  for (const r of state.cfg.roots) {
+    const li = document.createElement("li");
+    li.innerHTML = `<code></code><button type="button" title="Убрать из списка (файлы не удаляются)">Убрать</button>`;
+    li.querySelector("code").textContent = r;
+    li.querySelector("button").onclick = () => saveFolders({ roots: state.cfg.roots.filter((x) => x !== r) });
+    ul.append(li);
+  }
+  $("#exportDirVal").textContent = state.cfg.export_dir;
+}
+async function saveFolders(body) {
+  try {
+    const r = await api("/api/folders", body);
+    state.cfg.roots = r.roots; state.cfg.export_dir = r.export_dir;
+    renderFolderLists();
+    await browse(body.roots && r.roots.length ? r.roots[r.roots.length - 1] : (state.dir?.path && r.roots.length ? state.dir.path : null)).catch(() => browse(null));
+  } catch (e) { alert(e.message); }
+}
+async function fsOpen(path) {
+  try {
+    const d = await api(`/api/fs${path ? `?path=${enc(path)}` : ""}`);
+    fsCur = d.path; $("#fsPath").value = d.path;
+    const sc = $("#fsShortcuts"); sc.innerHTML = "";
+    for (const x of d.shortcuts) { const b = document.createElement("button"); b.type = "button"; b.textContent = x.name; b.onclick = () => fsOpen(x.path); sc.append(b); }
+    const ul = $("#fsDirs"); ul.innerHTML = "";
+    if (d.parent) { const li = document.createElement("li"); li.className = "up"; li.textContent = "↑ на уровень выше"; li.onclick = () => fsOpen(d.parent); ul.append(li); }
+    for (const x of d.dirs) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span>📁</span><span class="nm"></span><span class="n">${x.videos ? x.videos + " видео" : ""}</span>`;
+      li.querySelector(".nm").textContent = x.name;
+      li.onclick = () => fsOpen(x.path); ul.append(li);
+    }
+    if (!d.dirs.length && !d.parent) ul.innerHTML = `<li class="muted">Пусто</li>`;
+    $("#fsInfo").textContent = d.videos ? `В этой папке ${d.videos} видео` : "В этой папке нет видео (могут быть во вложенных)";
+    $("#fsAddRoot").disabled = state.cfg.roots.includes(d.path);
+  } catch (e) { $("#fsInfo").textContent = e.message; }
+}
+function openFolders() {
+  renderFolderLists();
+  fsOpen(state.dir?.path || state.cfg.roots[0] || null);
+  dlg.showModal();
+}
+$("#foldersBtn").onclick = openFolders;
+$("#fsGo").onclick = () => fsOpen($("#fsPath").value.trim());
+$("#fsPath").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fsOpen($("#fsPath").value.trim()); } });
+$("#fsAddRoot").onclick = async () => { await saveFolders({ roots: [...state.cfg.roots, fsCur] }); $("#fsAddRoot").disabled = true; };
+$("#fsSetExport").onclick = () => saveFolders({ export_dir: fsCur });
+
+function showLan() {
+  const urls = state.cfg.lan_urls || [];
+  const b = $("#lanLink");
+  if (!urls.length) { b.hidden = true; return; }
+  b.hidden = false; b.textContent = urls[0].replace(/^http:\/\//, "");
+  b.title = "Открыть с другого компьютера в этой сети:\n" + urls.join("\n") + "\n\nНажмите, чтобы скопировать ссылку";
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(urls[0]); b.textContent = "ссылка скопирована"; }
+    catch { prompt("Ссылка для другого компьютера:", urls[0]); }
+    setTimeout(() => (b.textContent = urls[0].replace(/^http:\/\//, "")), 1500);
+  };
+}
+
 (async function init() {
   initGL();
   state.cfg = await api("/api/config");
   $("#gpu").textContent = state.cfg.gpu ? "GPU: NVENC" : "GPU нет — CPU";
   $("#gpu").classList.toggle("on", state.cfg.gpu);
+  showLan();
   for (const l of state.cfg.luts) { $("#lut").add(new Option(l.replace(".cube", ""), l)); $("#exportLut").add(new Option(l.replace(".cube", ""), l)); }
   const labels = { h264: "H.264 MP4 (NVENC)", hevc10: "HEVC 10-bit MOV (NVENC)", prores: "ProRes 422 HQ (CPU)" };
   for (const c of state.cfg.codecs) $("#codec").add(new Option(labels[c] || c, c));
   const savedLut = localStorageGet("lut"); if (savedLut && state.cfg.luts.includes(savedLut)) { $("#lut").value = savedLut; loadLut(savedLut); }
   loop();
   const saved = localStorageGet("dir");
-  try { await browse(saved || (state.cfg.roots.length === 1 ? state.cfg.roots[0] : null)); } catch { await browse(null); }
+  try { await browse(saved || state.cfg.roots[0] || null); } catch { await browse(null); }
   pollJobs();
 })();
