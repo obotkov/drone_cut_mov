@@ -31,6 +31,7 @@
   </aside>
 
   <section id="viewer">
+   <div id="mainCol">
     <div id="empty" class="empty"><h2>Выберите клип слева</h2><p class="muted">Или нажмите «Папки», чтобы указать, где лежит видео с дрона.</p></div>
     <div id="clipView" hidden>
       <div class="titlebar">
@@ -86,25 +87,44 @@
           <div class="row">
             <button id="addSeg" title="Добавить сегмент вокруг текущей позиции">+ сегмент</button>
           </div>
-          <div class="export">
-            <label>Кодек <select id="codec"></select></label>
-            <label>LUT при экспорте <select id="exportLut"><option value="">нет (как снято)</option></select></label>
-            <label class="chk"><input type="checkbox" id="stabilize"> стабилизация</label>
-            <button id="exportBtn" class="primary">Экспорт выбранных</button>
-          </div>
         </div>
 
         <div class="panel">
           <div class="panel-h"><h3>Брак</h3></div>
           <ul id="defects"></ul>
-          <details>
-            <summary>Пороги</summary>
-            <div id="thresholds"></div>
-            <button id="resegment">Пересчитать сегменты</button>
-          </details>
         </div>
       </div>
     </div>
+   </div>
+
+   <aside id="side">
+    <div class="panel" id="exportPane">
+      <div class="panel-h"><h3>Экспорт</h3></div>
+      <div class="form">
+        <label>Формат <select id="codec"></select></label>
+        <label>Профиль (LUT) <select id="exportLut"><option value="">нет, как снято</option></select></label>
+        <label class="chk"><input type="checkbox" id="stabilize"> Стабилизация <span class="muted small">(кроп ~5%)</span></label>
+      </div>
+      <dl id="outSpec"></dl>
+      <div class="exp-sum muted small" id="expSummary"></div>
+      <button id="exportBtn" class="primary wide">Экспорт выбранных</button>
+    </div>
+    <div class="panel" id="jobs">
+      <div class="panel-h"><h3>Очередь</h3><span id="jobCount" class="muted"></span></div>
+      <ul></ul>
+    </div>
+    <div class="panel" id="thPane">
+      <div class="panel-h"><h3>Пороги брака</h3></div>
+      <p class="muted small th-intro">Участок считается браком, если показатель выше порога. Значение «сейчас» — для кадра под курсором. Чем меньше порог, тем строже отбор.</p>
+      <div id="thresholds"></div>
+      <div class="th-actions">
+        <button id="resegment" class="ghost" title="Пересчитать брак и сегменты этого клипа без повторного анализа">Применить к клипу</button>
+        <button id="thSave" class="text" title="Использовать эти пороги для всех новых анализов">Сохранить как стандарт</button>
+        <button id="thReset" class="text" title="Вернуть заводские значения">Сбросить</button>
+      </div>
+      <div id="thMsg" class="muted small"></div>
+    </div>
+   </aside>
   </section>
 </main>
 
@@ -170,7 +190,6 @@
   <div id="upInfo" class="muted small"></div>
 </div>
 
-<div id="jobs" class="collapsed hidden"><div class="jobs-h">Задачи <span id="jobCount"></span> ▾</div><ul></ul></div>
 <script src="app.js"></script>
 </body>
 </html>

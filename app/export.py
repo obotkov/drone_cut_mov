@@ -53,6 +53,20 @@ CODECS = {
 }
 
 
+# Описание выходного формата для интерфейса (что получится на выходе)
+CODEC_INFO = {
+    "h264": {"label": "H.264 MP4", "container": "MP4", "ext": ".mp4", "codec": "H.264 High",
+             "bit_depth": "8 бит, 4:2:0", "quality": "VBR, CQ 17 (до 150 Мбит/с)",
+             "gpu": "NVENC", "cpu": "libx264 CRF 16", "note": "Принимают все стоки, самый совместимый"},
+    "hevc10": {"label": "HEVC 10-bit MOV", "container": "MOV", "ext": ".mov", "codec": "H.265 Main10",
+               "bit_depth": "10 бит, 4:2:0", "quality": "VBR, CQ 18",
+               "gpu": "NVENC", "cpu": "libx265 CRF 18", "note": "Сохраняет 10 бит лога, файлы меньше"},
+    "prores": {"label": "ProRes 422 HQ", "container": "MOV", "ext": ".mov", "codec": "Apple ProRes 422 HQ",
+               "bit_depth": "10 бит, 4:2:2", "quality": "≈ 700–900 Мбит/с для 4K",
+               "gpu": None, "cpu": "prores_ks", "note": "Максимальное качество, очень большие файлы"},
+}
+
+
 @dataclass
 class ExportOptions:
     codec: str = "h264"
