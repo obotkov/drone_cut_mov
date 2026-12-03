@@ -1,4 +1,4 @@
-# Drone Review — разбор видео с дрона DJI
+# Cut Movie — разбор видео с дрона DJI
 
 Веб-инструмент для просмотра, отбраковки и нарезки видео с DJI для фотостоков.
 Сервер — Fedora с RTX 5080 (вся тяжёлая работа), клиент — Mac через браузер.
@@ -119,14 +119,37 @@ podman run -d --name drone-review -p 8000:8000 --device nvidia.com/gpu=all \
   -v ./data:/data -v ./luts:/app/luts drone-review
 ```
 
-### Без контейнера (для разработки)
+### Без контейнера
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-MEDIA_ROOTS=/mnt/nas/drone uvicorn app.main:app --host 0.0.0.0 --port 8000
+python3 run.py                      # видео из ~/Videos
+python3 run.py ~/Videos /mnt/nas    # или свои папки
+bash packaging/install-desktop.sh   # ярлык с иконкой в меню приложений
 ```
 Нужен ffmpeg с NVENC и libvidstab (на Fedora — `ffmpeg` из RPM Fusion).
+
+`run.py` слушает все сетевые интерфейсы (`0.0.0.0`) и при старте печатает ссылки:
+
+```
+ Cut Movie запущен. Открыть в браузере:
+   на этой машине:  http://127.0.0.1:8000
+   в локальной сети: http://192.168.1.50:8000
+```
+
+Та же ссылка показывается в шапке интерфейса — нажатие копирует её. Если с другого
+компьютера не открывается, откройте порт в firewalld:
+`sudo firewall-cmd --add-port=8000/tcp --permanent && sudo firewall-cmd --reload`.
+Флаг `--local` оставляет доступ только с этой машины.
+
+## Выбор папок в интерфейсе
+
+Кнопка «Папки» в шапке: можно добавить или убрать папки с видео и выбрать, куда
+сохранять готовые ролики. Выбор запоминается в `data/settings.json`. Папки, явно
+переданные в `run.py`, при запуске имеют приоритет над сохранёнными.
+В Docker диалог показывает файловую систему контейнера, то есть только то, что
+смонтировано в `volumes` (например, `/footage/...`).
 
 ## LUT-ы
 

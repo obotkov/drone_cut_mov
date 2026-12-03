@@ -5,12 +5,17 @@
   DATA_DIR     — кэш анализа, превью, LUT-ы (по умолчанию ./data)
   EXPORT_DIR   — куда класть нарезку (по умолчанию $DATA_DIR/exports)
   HWACCEL      — auto | cuda | none (декодирование MP4 через NVDEC)
+  PORT         — порт, на котором слушает сервер (для показа ссылки в сети)
+
+Папки с видео и папку экспорта можно менять прямо в интерфейсе: выбор
+сохраняется в $DATA_DIR/settings.json и переживает перезапуск.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import socket
 import subprocess
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -24,19 +29,68 @@ from . import analysis, export, luts
 from .jobs import JobQueue
 
 BASE = Path(__file__).resolve().parent.parent
-ROOTS = [Path(p).resolve() for p in os.environ.get("MEDIA_ROOTS", str(BASE / "samples")).split(":") if p]
 DATA = Path(os.environ.get("DATA_DIR", BASE / "data")).resolve()
-EXPORTS = Path(os.environ.get("EXPORT_DIR", DATA / "exports")).resolve()
+SETTINGS = DATA / "settings.json"
 CACHE = DATA / "cache"
 THUMBS = DATA / "thumbs"
 LUT_DIR = Path(os.environ.get("LUT_DIR", BASE / "luts")).resolve()
 HWACCEL = os.environ.get("HWACCEL", "auto")
 
-for d in (CACHE, THUMBS, EXPORTS):
+for d in (CACHE, THUMBS):
     d.mkdir(parents=True, exist_ok=True)
 luts.ensure_builtin(LUT_DIR)
 
-app = FastAPI(title="Drone Review")
+
+def _load_settings() -> dict:
+    env_roots = [p for p in os.environ.get("MEDIA_ROOTS", str(BASE / "samples")).split(":") if p]
+    st = {"roots": env_roots, "export_dir": os.environ.get("EXPORT_DIR", str(DATA / "exports"))}
+    try:
+        saved = json.loads(SETTINGS.read_text())
+    except (FileNotFoundError, ValueError):
+        saved = {}
+    # выбор из интерфейса сохраняется; папки, явно переданные run.py, важнее
+    if os.environ.get("CUTMOVIE_ROOTS_FROM_ARGS"):
+        saved.pop("roots", None)
+    if os.environ.get("CUTMOVIE_EXPORT_FROM_ARGS"):
+        saved.pop("export_dir", None)
+    st.update({k: v for k, v in saved.items() if k in st})
+    return st
+
+
+_settings = _load_settings()
+ROOTS: list[Path] = [Path(p).resolve() for p in _settings["roots"]]
+EXPORTS = Path(_settings["export_dir"]).resolve()
+
+
+def _save_settings() -> None:
+    SETTINGS.write_text(json.dumps({"roots": [str(r) for r in ROOTS], "export_dir": str(EXPORTS)},
+                                   ensure_ascii=False, indent=2))
+
+
+def lan_urls(port: int | None = None) -> list[str]:
+    """Адреса, по которым сервер доступен с других машин локальной сети."""
+    port = port or int(os.environ.get("PORT", "8000"))
+    ips: list[str] = []
+    try:  # IP интерфейса, через который идёт маршрут наружу (пакеты не отправляются)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ips.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.append(info[4][0])
+    except OSError:
+        pass
+    ips = [ip for i, ip in enumerate(ips) if ip not in ips[:i] and not ip.startswith("127.")]
+    urls = [f"http://{ip}:{port}" for ip in ips]
+    host = socket.gethostname()
+    if host and host != "localhost":
+        urls.append(f"http://{host.split('.')[0]}.local:{port}")
+    return urls
+
+
+app = FastAPI(title="Cut Movie")
 queue = JobQueue()
 VIDEO_EXT = {".mp4", ".mov"}
 
@@ -97,8 +151,66 @@ def config():
         "gpu": export.gpu_ok(),
         "codecs": list(export.CODECS),
         "export_dir": str(EXPORTS),
+        "lan_urls": lan_urls(),
         "thresholds": asdict(analysis.Thresholds()),
     }
+
+
+# ---------- выбор папок ----------
+
+@app.get("/api/fs")
+def fs(path: str = Query(None)):
+    """Только папки — для диалога выбора. Показывает файловую систему сервера."""
+    p = Path(path).expanduser().resolve() if path else Path.home()
+    if not p.is_dir():
+        raise HTTPException(404, "папка не найдена")
+    dirs = []
+    try:
+        for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+            if e.name.startswith(".") or not e.is_dir():
+                continue
+            try:
+                n = sum(1 for x in e.iterdir() if x.suffix.lower() in VIDEO_EXT)
+            except OSError:
+                n = None
+            dirs.append({"name": e.name, "path": str(e), "videos": n})
+    except PermissionError:
+        raise HTTPException(403, "нет доступа к папке")
+    videos = sum(1 for x in p.iterdir() if x.suffix.lower() in VIDEO_EXT)
+    shortcuts = [{"name": "Домашняя", "path": str(Path.home())}]
+    for m in ("/mnt", "/media", f"/run/media/{os.environ.get('USER', '')}", "/footage"):
+        if Path(m).is_dir():
+            shortcuts.append({"name": m, "path": m})
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None,
+            "dirs": dirs, "videos": videos, "shortcuts": shortcuts}
+
+
+class FoldersReq(BaseModel):
+    roots: list[str] | None = None
+    export_dir: str | None = None
+
+
+@app.post("/api/folders")
+def set_folders(req: FoldersReq):
+    global EXPORTS
+    if req.roots is not None:
+        new = []
+        for r in req.roots:
+            p = Path(r).expanduser().resolve()
+            if not p.is_dir():
+                raise HTTPException(400, f"папка не найдена: {r}")
+            if p not in new:
+                new.append(p)
+        ROOTS[:] = new
+    if req.export_dir:
+        p = Path(req.export_dir).expanduser().resolve()
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise HTTPException(400, f"не удалось создать папку экспорта: {e}")
+        EXPORTS = p
+    _save_settings()
+    return {"roots": [str(r) for r in ROOTS], "export_dir": str(EXPORTS)}
 
 
 @app.get("/api/browse")
@@ -123,7 +235,8 @@ def browse(path: str = Query(None)):
                 "analyzing": str(e) in active,
             })
     parent = str(p.parent) if p not in ROOTS else None
-    return {"path": str(p), "parent": parent, "dirs": dirs, "clips": clips}
+    root = next((str(r) for r in ROOTS if p == r or r in p.parents), None)
+    return {"path": str(p), "parent": parent, "root": root, "dirs": dirs, "clips": clips}
 
 
 @app.get("/api/clip")
@@ -262,6 +375,21 @@ def lut(name: str):
     if p.parent != LUT_DIR or not p.exists():
         raise HTTPException(404)
     return PlainTextResponse(p.read_text())
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(BASE / "web" / "favicon.png", media_type="image/png")
+
+
+@app.on_event("startup")
+def _announce():
+    urls = lan_urls()
+    line = "=" * 60
+    print(f"\n{line}\n Cut Movie запущен. Открыть в браузере:\n   на этой машине:  http://127.0.0.1:{os.environ.get('PORT', '8000')}")
+    for u in urls:
+        print(f"   в локальной сети: {u}")
+    print(f"{line}\n", flush=True)
 
 
 app.mount("/", StaticFiles(directory=BASE / "web", html=True), name="web")

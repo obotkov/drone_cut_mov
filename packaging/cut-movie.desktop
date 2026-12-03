@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cut Movie
+Comment=Разбор и нарезка видео с дрона
+Exec=sh -c 'cd "@APPDIR@" && exec "@PYTHON@" run.py'
+Icon=cut-movie
+Terminal=true
+Categories=AudioVideo;Video;
+StartupNotify=false

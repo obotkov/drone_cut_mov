@@ -3,26 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Drone Review</title>
+<title>Cut Movie</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.png" type="image/png" sizes="256x256">
+<link rel="apple-touch-icon" href="favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <div class="brand">Drone Review</div>
-  <div id="gpu" class="badge">…</div>
+  <div class="brand"><img src="favicon.svg" alt="" width="24" height="24"> Cut Movie</div>
+  <div id="gpu" class="pill">…</div>
   <div class="spacer"></div>
-  <button id="analyzeFolder" title="Проанализировать все клипы в текущей папке">Анализ папки</button>
+  <button id="lanLink" class="pill lan" hidden title="Открыть с другого компьютера в этой сети. Нажмите, чтобы скопировать"></button>
+  <button id="foldersBtn" class="ghost" title="Выбрать папки с видео и папку экспорта">Папки</button>
+  <button id="analyzeFolder" class="ghost" title="Проанализировать все клипы в текущей папке">Анализ папки</button>
 </header>
 
 <main>
   <aside id="browser">
+    <div id="rootTabs"></div>
     <div id="crumbs"></div>
     <ul id="dirs"></ul>
     <ul id="clips"></ul>
   </aside>
 
   <section id="viewer">
-    <div id="empty" class="empty">Выберите клип слева</div>
+    <div id="empty" class="empty"><h2>Выберите клип слева</h2><p class="muted">Или нажмите «Папки», чтобы указать, где лежит видео с дрона.</p></div>
     <div id="clipView" hidden>
       <div class="titlebar">
         <h2 id="clipName"></h2>
@@ -61,7 +70,7 @@
       </div>
 
       <div id="noAnalysis" class="notice" hidden>
-        Клип ещё не проанализирован. <button id="analyzeOne">Анализировать</button>
+        Клип ещё не проанализирован. <button id="analyzeOne" class="primary">Анализировать</button>
       </div>
 
       <div id="panels" hidden>
@@ -98,6 +107,33 @@
     </div>
   </section>
 </main>
+
+<dialog id="foldersDlg">
+  <form method="dialog" class="dlg">
+    <div class="dlg-h"><h3>Папки</h3><button value="cancel" class="text" aria-label="Закрыть">✕</button></div>
+    <p class="muted small">Папки на сервере (компьютере, где запущен Cut Movie). Сетевые шары NAS или Mac должны быть уже подключены к нему.</p>
+    <div class="dlg-sec">
+      <div class="lbl">Папки с видео</div>
+      <ul id="rootList"></ul>
+    </div>
+    <div class="dlg-sec">
+      <div class="lbl">Папка для готовых роликов</div>
+      <div class="exportRow"><code id="exportDirVal"></code></div>
+    </div>
+    <div class="dlg-sec picker">
+      <div class="lbl">Выбрать папку</div>
+      <div id="fsShortcuts" class="shortcuts"></div>
+      <div class="fsPath"><input id="fsPath" type="text" spellcheck="false"><button type="button" id="fsGo" class="ghost">Перейти</button></div>
+      <ul id="fsDirs"></ul>
+      <div class="fsActions">
+        <span id="fsInfo" class="muted small"></span>
+        <div class="spacer"></div>
+        <button type="button" id="fsSetExport" class="ghost">Сюда сохранять ролики</button>
+        <button type="button" id="fsAddRoot" class="primary">Добавить эту папку</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 
 <div id="jobs" class="collapsed hidden"><div class="jobs-h">Задачи <span id="jobCount"></span> ▾</div><ul></ul></div>
 <script src="app.js"></script>
