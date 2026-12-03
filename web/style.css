@@ -225,3 +225,7 @@ body.dragging::after { content: "Отпустите, чтобы загрузит
   header { padding: 0 16px; }
   #lanLink { display: none; }
 }
+
+#errBanner { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); max-width: min(720px, calc(100vw - 32px));
+  background: #fde4e0; color: #b4230f; border-radius: var(--radius-btn); padding: 8px 14px; font-size: 13px; font-weight: 500;
+  z-index: 30; cursor: pointer; }

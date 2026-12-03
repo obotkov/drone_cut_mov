@@ -15,7 +15,7 @@ const canvas = $("#canvas"), video = $("#video");
 const gl = canvas.getContext("webgl2", { premultipliedAlpha: false });
 let prog, vidTex, lutTex;
 function initGL() {
-  if (!gl) { alert("Нужен браузер с WebGL2 (Safari 15+, Chrome)"); return; }
+  if (!gl) { showError("браузер не поддерживает WebGL2 — превью с LUT недоступно (нужен Safari 15+ или Chrome)"); return; }
   const vs = `#version 300 es
   in vec2 p; out vec2 uv; void main(){ uv = vec2((p.x+1.)/2., 1.-(p.y+1.)/2.); gl_Position = vec4(p,0,1); }`;
   const fs = `#version 300 es
@@ -69,7 +69,7 @@ async function loadLut(name) {
   state.lutTex = { n }; draw();
 }
 function draw() {
-  if (!gl || !video.videoWidth) return;
+  if (!gl || !prog || !video.videoWidth) return;
   if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; $("#stage").style.aspectRatio = `${video.videoWidth}/${video.videoHeight}`; }
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.bindTexture(gl.TEXTURE_2D, vidTex);
@@ -545,18 +545,33 @@ function showLan() {
   };
 }
 
+// Ошибки показываем на странице: на Mac/iPad консоль браузера под рукой не всегда.
+function showError(msg) {
+  let el = $("#errBanner");
+  if (!el) { el = document.createElement("div"); el.id = "errBanner"; el.onclick = () => el.remove(); document.body.append(el); }
+  el.textContent = "Ошибка: " + msg + " (нажмите, чтобы скрыть)";
+}
+window.addEventListener("error", (e) => showError(e.message || String(e.error)));
+window.addEventListener("unhandledrejection", (e) => showError(e.reason?.message || String(e.reason)));
+const under = (p, root) => p === root || p.startsWith(root.replace(/\/+$/, "") + "/");
+
 (async function init() {
-  initGL();
+  try { initGL(); } catch (e) { showError("WebGL: " + e.message); }
   state.cfg = await api("/api/config");
-  $("#gpu").textContent = state.cfg.gpu ? "GPU: NVENC" : "GPU нет — CPU";
-  $("#gpu").classList.toggle("on", state.cfg.gpu);
-  showLan();
-  for (const l of state.cfg.luts) { $("#lut").add(new Option(l.replace(".cube", ""), l)); $("#exportLut").add(new Option(l.replace(".cube", ""), l)); }
-  const labels = { h264: "H.264 MP4 (NVENC)", hevc10: "HEVC 10-bit MOV (NVENC)", prores: "ProRes 422 HQ (CPU)" };
-  for (const c of state.cfg.codecs) $("#codec").add(new Option(labels[c] || c, c));
-  const savedLut = localStorageGet("lut"); if (savedLut && state.cfg.luts.includes(savedLut)) { $("#lut").value = savedLut; loadLut(savedLut); }
-  loop();
+  try {
+    $("#gpu").textContent = state.cfg.gpu ? "GPU: NVENC" : "GPU нет — CPU";
+    $("#gpu").classList.toggle("on", state.cfg.gpu);
+    showLan();
+    for (const l of state.cfg.luts) { $("#lut").add(new Option(l.replace(".cube", ""), l)); $("#exportLut").add(new Option(l.replace(".cube", ""), l)); }
+    const labels = { h264: "H.264 MP4 (NVENC)", hevc10: "HEVC 10-bit MOV (NVENC)", prores: "ProRes 422 HQ (CPU)" };
+    for (const c of state.cfg.codecs) $("#codec").add(new Option(labels[c] || c, c));
+    const savedLut = localStorageGet("lut");
+    if (gl && savedLut && state.cfg.luts.includes(savedLut)) { $("#lut").value = savedLut; loadLut(savedLut).catch((e) => showError("LUT: " + e.message)); }
+    loop();
+  } catch (e) { showError(e.message); }
+  // сохранённая папка могла быть убрана из исходников — тогда открываем первый корень
   const saved = localStorageGet("dir");
-  try { await browse(saved || state.cfg.roots[0] || null); } catch { await browse(null); }
+  const start = saved && state.cfg.roots.some((r) => under(saved, r)) ? saved : state.cfg.roots[0] || null;
+  try { await browse(start); } catch { await browse(null); }
   pollJobs();
 })();
