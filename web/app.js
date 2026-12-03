@@ -160,6 +160,7 @@ async function openClip(path) {
   setSource();
   const a = c.analysis;
   $("#noAnalysis").hidden = !!a; $("#panels").hidden = !a;
+  updateAnalyzeButton();
   state.segs = a ? a.segments.map((s) => ({ ...s, on: true })) : [];
   renderSegs(); renderDefects(); renderThresholds(); drawTimeline();
 }
@@ -291,7 +292,23 @@ $("#resegment").onclick = async () => {
 };
 
 // ---------------- анализ / экспорт / задачи ----------------
-$("#analyzeOne").onclick = async () => { await api("/api/analyze", { paths: [state.clip.path], force: true }); $("#analyzeOne").disabled = true; pollJobs(); };
+// Кнопка «Анализировать» зависит от того, идёт ли анализ именно открытого клипа
+state.analyzing = new Set(); state.analyzeErrors = {};
+function updateAnalyzeButton() {
+  const b = $("#analyzeOne"); if (!state.clip) return;
+  const busy = state.analyzing.has(state.clip.path);
+  const err = state.analyzeErrors[state.clip.path];
+  b.disabled = busy;
+  b.textContent = busy ? "Анализ идёт…" : err ? "Повторить анализ" : "Анализировать";
+  $("#noAnalysisText").textContent = err ? `Анализ не удался: ${err}` : busy ? "Клип анализируется, это займёт немного времени." : "Клип ещё не проанализирован.";
+}
+$("#analyzeOne").onclick = async () => {
+  const path = state.clip.path;
+  state.analyzing.add(path); delete state.analyzeErrors[path]; updateAnalyzeButton();
+  try { await api("/api/analyze", { paths: [path], force: true }); }
+  catch (e) { state.analyzing.delete(path); state.analyzeErrors[path] = e.message; updateAnalyzeButton(); return; }
+  pollJobs();
+};
 $("#analyzeFolder").onclick = async () => { const r = await api("/api/analyze", { folder: state.dir.path }); if (!r.jobs.length) alert("Все клипы уже проанализированы"); pollJobs(); browse(state.dir.path); };
 $("#exportBtn").onclick = async () => {
   const segs = state.segs.filter((s) => s.on).map(({ start, end }) => ({ start, end }));
@@ -304,6 +321,16 @@ async function pollJobs() {
   const jobs = await api("/api/jobs");
   const ul = $("#jobs ul"); ul.innerHTML = "";
   const active = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  const nowAnalyzing = new Set(jobs.filter((j) => j.kind === "analyze" && (j.status === "queued" || j.status === "running")).map((j) => j.title));
+  // ошибки анализа: берём самую свежую задачу по каждому клипу (список отсортирован от новых к старым)
+  const seen = new Set();
+  for (const j of jobs) {
+    if (j.kind !== "analyze" || seen.has(j.title)) continue;
+    seen.add(j.title);
+    if (j.status === "error") state.analyzeErrors[j.title] = j.error; else delete state.analyzeErrors[j.title];
+  }
+  const finished = [...state.analyzing].filter((p) => !nowAnalyzing.has(p));
+  state.analyzing = nowAnalyzing;
   $("#jobCount").textContent = active ? `· в работе ${active}` : "";
   $("#jobs").classList.toggle("hidden", !jobs.length);
   if (active && !lastActive) $("#jobs").classList.remove("collapsed");
@@ -317,10 +344,14 @@ async function pollJobs() {
     ul.append(li);
   }
   // анализ закончился — обновим список и открытый клип
-  if (lastActive && active < lastActive) {
+  if ((lastActive && active < lastActive) || finished.length) {
     if (state.dir?.path) browse(state.dir.path);
-    if (state.clip) { const was = !!state.clip.analysis; const c = await api(`/api/clip?path=${enc(state.clip.path)}`); if (!was && c.analysis) openClip(state.clip.path); }
+    if (state.clip && !state.clip.analysis) {
+      const c = await api(`/api/clip?path=${enc(state.clip.path)}`);
+      if (c.analysis) openClip(state.clip.path);
+    }
   }
+  updateAnalyzeButton();
   lastActive = active;
   if (active) setTimeout(pollJobs, 1500);
 }
