@@ -111,40 +111,55 @@
 <dialog id="foldersDlg">
   <form method="dialog" class="dlg">
     <div class="dlg-h"><h3>Папки</h3><button value="cancel" class="text" aria-label="Закрыть">✕</button></div>
-    <div class="dlg-sec device">
-      <div class="lbl">С этого устройства</div>
-      <div id="dropZone" class="drop">
-        <div class="drop-t">Перетащите сюда папку с карты дрона</div>
-        <div class="muted small">или</div>
-        <div class="drop-b">
-          <button type="button" id="pickDir" class="ghost">Выбрать папку…</button>
-          <button type="button" id="pickFiles" class="text">файлы…</button>
+    <div class="dlg-cols">
+      <section class="dlg-col">
+        <h4>Исходники</h4>
+        <p class="muted small">Можно добавить несколько папок: все они появятся слева в списке.</p>
+        <ul id="rootList"></ul>
+
+        <div class="lbl">Добавить с этого устройства</div>
+        <div id="dropZone" class="drop">
+          <div class="drop-t">Перетащите папку с карты дрона</div>
+          <div class="drop-b">
+            <button type="button" id="pickDir" class="ghost">Выбрать папку…</button>
+            <button type="button" id="pickFiles" class="text">файлы…</button>
+          </div>
+          <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
+          <input type="file" id="filesInput" multiple accept=".mp4,.MP4,.mov,.MOV,.lrf,.LRF,.srt,.SRT" hidden>
         </div>
-        <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
-        <input type="file" id="filesInput" multiple accept=".mp4,.MP4,.mov,.MOV,.lrf,.LRF,.srt,.SRT" hidden>
+        <p class="muted small hint">Копируется на сервер в <code id="uploadDirVal"></code>, сначала SRT и LRF, потом MP4; обрыв докачивается.
+          Для больших архивов удобнее подключить папку Mac к серверу по SMB — тогда копировать не нужно.</p>
+
+        <div class="lbl">Добавить папку с сервера</div>
+      <div class="picker" id="srcPicker">
+        <div class="shortcuts"></div>
+        <div class="fsPath"><input type="text" spellcheck="false" aria-label="Путь на сервере"><button type="button" class="ghost go">Перейти</button></div>
+        <ul class="fsDirs"></ul>
+        <div class="fsActions">
+          <span class="fsInfo muted small"></span>
+          <button type="button" class="primary pick">Добавить в исходники</button>
+        </div>
       </div>
-      <p class="muted small hint">Файлы копируются на сервер в <code id="uploadDirVal"></code>: сначала SRT и LRF, потом MP4.
-        Оборванная загрузка продолжится с места остановки. Для больших объёмов удобнее подключить папку Mac к серверу по SMB (см. README) — тогда копировать ничего не нужно.</p>
-    </div>
-    <div class="dlg-sec">
-      <div class="lbl">Папки с видео</div>
-      <ul id="rootList"></ul>
-    </div>
-    <div class="dlg-sec">
-      <div class="lbl">Папка для готовых роликов</div>
-      <div class="exportRow"><code id="exportDirVal"></code></div>
-    </div>
-    <div class="dlg-sec picker">
-      <div class="lbl">Папка на сервере</div>
-      <div id="fsShortcuts" class="shortcuts"></div>
-      <div class="fsPath"><input id="fsPath" type="text" spellcheck="false"><button type="button" id="fsGo" class="ghost">Перейти</button></div>
-      <ul id="fsDirs"></ul>
-      <div class="fsActions">
-        <span id="fsInfo" class="muted small"></span>
-        <div class="spacer"></div>
-        <button type="button" id="fsSetExport" class="ghost">Сюда сохранять ролики</button>
-        <button type="button" id="fsAddRoot" class="primary">Добавить эту папку</button>
+      </section>
+
+      <section class="dlg-col">
+        <h4>Готовые ролики</h4>
+        <p class="muted small">Сюда складываются нарезанные клипы для стоков, по подпапке на каждую папку исходников.</p>
+        <div class="current">
+          <div class="lbl">Сейчас</div>
+          <code id="exportDirVal"></code>
+        </div>
+        <div class="lbl">Выбрать другую папку на сервере</div>
+      <div class="picker" id="outPicker">
+        <div class="shortcuts"></div>
+        <div class="fsPath"><input type="text" spellcheck="false" aria-label="Путь на сервере"><button type="button" class="ghost go">Перейти</button></div>
+        <ul class="fsDirs"></ul>
+        <div class="fsActions">
+          <span class="fsInfo muted small"></span>
+          <button type="button" class="ghost pick">Сохранять сюда</button>
+        </div>
       </div>
+      </section>
     </div>
   </form>
 </dialog>

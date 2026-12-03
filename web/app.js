@@ -345,10 +345,9 @@ function localStorageGet(k) { try { return localStorage.getItem("dr_" + k); } ca
 
 // ---------------- выбор папок ----------------
 const dlg = $("#foldersDlg");
-let fsCur = null;
 function renderFolderLists() {
   const ul = $("#rootList"); ul.innerHTML = "";
-  if (!state.cfg.roots.length) ul.innerHTML = `<li class="muted small">Пока ни одной — выберите папку ниже</li>`;
+  if (!state.cfg.roots.length) ul.innerHTML = `<li class="muted small empty">Пока ни одной — добавьте ниже</li>`;
   for (const r of state.cfg.roots) {
     const li = document.createElement("li");
     li.innerHTML = `<code></code><button type="button" title="Убрать из списка (файлы не удаляются)">Убрать</button>`;
@@ -364,38 +363,54 @@ async function saveFolders(body) {
     const r = await api("/api/folders", body);
     state.cfg.roots = r.roots; state.cfg.export_dir = r.export_dir;
     renderFolderLists();
+    srcPicker.refresh(); outPicker.refresh();
     await browse(body.roots && r.roots.length ? r.roots[r.roots.length - 1] : (state.dir?.path && r.roots.length ? state.dir.path : null)).catch(() => browse(null));
   } catch (e) { alert(e.message); }
 }
-async function fsOpen(path) {
-  try {
-    const d = await api(`/api/fs${path ? `?path=${enc(path)}` : ""}`);
-    fsCur = d.path; $("#fsPath").value = d.path;
-    const sc = $("#fsShortcuts"); sc.innerHTML = "";
-    for (const x of d.shortcuts) { const b = document.createElement("button"); b.type = "button"; b.textContent = x.name; b.onclick = () => fsOpen(x.path); sc.append(b); }
-    const ul = $("#fsDirs"); ul.innerHTML = "";
-    if (d.parent) { const li = document.createElement("li"); li.className = "up"; li.textContent = "↑ на уровень выше"; li.onclick = () => fsOpen(d.parent); ul.append(li); }
-    for (const x of d.dirs) {
-      const li = document.createElement("li");
-      li.innerHTML = `<span>📁</span><span class="nm"></span><span class="n">${x.videos ? x.videos + " видео" : ""}</span>`;
-      li.querySelector(".nm").textContent = x.name;
-      li.onclick = () => fsOpen(x.path); ul.append(li);
-    }
-    if (!d.dirs.length && !d.parent) ul.innerHTML = `<li class="muted">Пусто</li>`;
-    $("#fsInfo").textContent = d.videos ? `В этой папке ${d.videos} видео` : "В этой папке нет видео (могут быть во вложенных)";
-    $("#fsAddRoot").disabled = state.cfg.roots.includes(d.path);
-  } catch (e) { $("#fsInfo").textContent = e.message; }
+// Мини-проводник по папкам сервера; используется дважды: для исходников и для экспорта.
+function makePicker(root, { canPick, onPick }) {
+  const q = (sel) => root.querySelector(sel);
+  const pk = { cur: null };
+  pk.open = async (path) => {
+    try {
+      const d = await api(`/api/fs${path ? `?path=${enc(path)}` : ""}`);
+      pk.cur = d.path; q("input").value = d.path;
+      const sc = q(".shortcuts"); sc.innerHTML = "";
+      for (const x of d.shortcuts) { const b = document.createElement("button"); b.type = "button"; b.textContent = x.name; b.onclick = () => pk.open(x.path); sc.append(b); }
+      const ul = q(".fsDirs"); ul.innerHTML = "";
+      if (d.parent) { const li = document.createElement("li"); li.className = "up"; li.textContent = "↑ на уровень выше"; li.onclick = () => pk.open(d.parent); ul.append(li); }
+      for (const x of d.dirs) {
+        const li = document.createElement("li");
+        li.innerHTML = `<span>📁</span><span class="nm"></span><span class="n">${x.videos ? x.videos + " видео" : ""}</span>`;
+        li.querySelector(".nm").textContent = x.name;
+        li.onclick = () => pk.open(x.path); ul.append(li);
+      }
+      if (!d.dirs.length && !d.parent) ul.innerHTML = `<li class="muted">Пусто</li>`;
+      q(".fsInfo").textContent = d.videos ? `Здесь ${d.videos} видео` : "Здесь видео нет";
+      pk.refresh();
+    } catch (e) { q(".fsInfo").textContent = e.message; }
+  };
+  pk.refresh = () => { q(".pick").disabled = !pk.cur || !canPick(pk.cur); };
+  q(".go").onclick = () => pk.open(q("input").value.trim());
+  q("input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pk.open(q("input").value.trim()); } });
+  q(".pick").onclick = async () => { await onPick(pk.cur); pk.refresh(); };
+  return pk;
 }
+const srcPicker = makePicker($("#srcPicker"), {
+  canPick: (p) => !state.cfg.roots.includes(p),
+  onPick: (p) => saveFolders({ roots: [...state.cfg.roots, p] }),
+});
+const outPicker = makePicker($("#outPicker"), {
+  canPick: (p) => p !== state.cfg.export_dir,
+  onPick: (p) => saveFolders({ export_dir: p }),
+});
 function openFolders() {
   renderFolderLists();
-  fsOpen(state.dir?.path || state.cfg.roots[0] || null);
+  srcPicker.open(state.dir?.path || state.cfg.roots[0] || null);
+  outPicker.open(state.cfg.export_dir);
   dlg.showModal();
 }
 $("#foldersBtn").onclick = openFolders;
-$("#fsGo").onclick = () => fsOpen($("#fsPath").value.trim());
-$("#fsPath").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fsOpen($("#fsPath").value.trim()); } });
-$("#fsAddRoot").onclick = async () => { await saveFolders({ roots: [...state.cfg.roots, fsCur] }); $("#fsAddRoot").disabled = true; };
-$("#fsSetExport").onclick = () => saveFolders({ export_dir: fsCur });
 
 // ---------------- загрузка с этого устройства ----------------
 const UP_EXT = /\.(mp4|mov|lrf|srt)$/i;

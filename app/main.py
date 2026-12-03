@@ -165,8 +165,8 @@ def config():
 def fs(path: str = Query(None)):
     """Только папки — для диалога выбора. Показывает файловую систему сервера."""
     p = Path(path).expanduser().resolve() if path else Path.home()
-    if not p.is_dir():
-        raise HTTPException(404, "папка не найдена")
+    while not p.is_dir() and p.parent != p:  # папки ещё нет (например, экспорт) — открываем ближайшую существующую
+        p = p.parent
     dirs = []
     try:
         for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):

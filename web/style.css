@@ -163,13 +163,24 @@ details summary { cursor: pointer; color: var(--muted); font-weight: 500; margin
 #jobs .file { color: var(--muted); word-break: break-all; }
 
 /* ---------- диалог выбора папок ---------- */
-dialog { border: 1px solid var(--line); border-radius: var(--radius-card); padding: 0; width: min(680px, calc(100vw - 32px));
+dialog { border: 1px solid var(--line); border-radius: var(--radius-card); padding: 0; width: min(1120px, calc(100vw - 32px));
   background: var(--card); color: var(--text); box-shadow: 0px 4px 12px rgba(0,0,0,.1); }
 dialog::backdrop { background: rgba(246, 245, 244, .7); backdrop-filter: blur(2px); }
 .dlg { padding: 24px; display: flex; flex-direction: column; gap: 16px; max-height: 86vh; overflow: auto; }
 .dlg-h { display: flex; align-items: center; justify-content: space-between; }
 .dlg-h h3 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.011em; color: var(--ink); }
 .dlg p { margin: -8px 0 0; }
+.dlg-cols { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .dlg-cols { grid-template-columns: 1fr; } }
+.dlg-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dlg-col + .dlg-col { border-left: 1px solid var(--line); padding-left: 16px; }
+@media (max-width: 900px) { .dlg-col + .dlg-col { border-left: none; padding-left: 0; border-top: 1px solid var(--line); padding-top: 16px; } }
+.dlg-col h4 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); }
+.dlg-col > p { margin: -6px 0 0 !important; }
+.dlg-col .lbl { margin: 6px 0 -4px; }
+.current { background: var(--sky-tint); border-radius: var(--radius-btn); padding: 10px 12px; }
+.current .lbl { margin: 0 0 4px; }
+.current code { background: none; padding: 0; font-size: 13px; color: var(--ink); }
 .lbl { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: none; margin-bottom: 6px; }
 #rootList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 #rootList li { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-btn); }
@@ -180,17 +191,17 @@ dialog::backdrop { background: rgba(246, 245, 244, .7); backdrop-filter: blur(2p
 .shortcuts button { font-size: 12px; padding: 3px 10px; border-radius: 9999px; background: var(--card); border-color: var(--line); }
 .fsPath { display: flex; gap: 8px; margin-bottom: 8px; }
 .fsPath input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-#fsDirs { list-style: none; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-btn);
-  max-height: 260px; overflow: auto; }
-#fsDirs li { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; }
-#fsDirs li:hover { background: var(--hover); }
-#fsDirs li .n { margin-left: auto; color: var(--muted); font-size: 12px; }
-#fsDirs li.up { color: var(--blue); font-weight: 500; }
-#fsInfo { flex-basis: 100%; }
-.fsActions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.fsDirs { list-style: none; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-btn);
+  max-height: 220px; overflow: auto; }
+.fsDirs li { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; }
+.fsDirs li:hover { background: var(--hover); }
+.fsDirs li .n { margin-left: auto; color: var(--muted); font-size: 12px; }
+.fsDirs li.up { color: var(--blue); font-weight: 500; }
+.fsActions { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 10px; flex-wrap: wrap; }
+.picker { padding: 12px; }
 
 /* ---------- загрузка с устройства ---------- */
-.drop { border: 1.5px dashed var(--line-2); border-radius: var(--radius-card); padding: 20px; text-align: center;
+.drop { border: 1.5px dashed var(--line-2); border-radius: var(--radius-card); padding: 14px; text-align: center;
   display: flex; flex-direction: column; gap: 6px; align-items: center; transition: background var(--ease), border-color var(--ease); }
 .drop.over, body.dragging .drop { border-color: var(--blue); background: var(--sky-tint); }
 .drop-t { font-weight: 600; color: var(--ink); }
