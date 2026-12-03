@@ -152,6 +152,7 @@ def config():
         "luts": luts.list_luts(LUT_DIR),
         "gpu": export.gpu_ok(),
         "codecs": list(export.CODECS),
+        "codec_info": export.CODEC_INFO,
         "export_dir": str(EXPORTS),
         "lan_urls": lan_urls(),
         "upload_dir": str(UPLOADS),

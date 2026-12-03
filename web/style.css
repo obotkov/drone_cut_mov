@@ -98,8 +98,7 @@ main { display: flex; height: calc(100% - 56px); }
 .empty-list { color: var(--muted); font-size: 13px; padding: 8px 4px; }
 
 /* ---------- просмотр ---------- */
-#viewer { flex: 1; overflow: auto; padding: 16px 20px 120px 8px; }
-#viewer > * { max-width: 1440px; }
+#viewer { flex: 1; overflow: auto; padding: 16px 20px 40px 8px; }
 .empty { text-align: center; margin-top: 26vh; }
 .empty h2 { font-size: 22px; font-weight: 600; letter-spacing: -0.011em; margin: 0 0 6px; color: var(--ink); }
 #clipView { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 20px; }
@@ -148,19 +147,30 @@ details summary { cursor: pointer; color: var(--muted); font-weight: 500; margin
 #thresholds { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 12px; margin-bottom: 10px; align-items: center; color: var(--text-2); }
 #thresholds input { width: 84px; }
 
-/* ---------- задачи ---------- */
-#jobs { position: fixed; right: 16px; bottom: 16px; width: 380px; max-height: 40vh; overflow: auto; background: var(--card);
-  border: 1px solid var(--line); border-radius: var(--radius-card); font-size: 12px; box-shadow: 0px 4px 12px rgba(0,0,0,.1); }
-#jobs.hidden { display: none; }
-#jobs.collapsed ul { display: none; }
-#jobs.collapsed { width: auto; }
-.jobs-h { cursor: pointer; user-select: none; padding: 8px 14px; font-weight: 500; color: var(--text-2); }
-#jobs ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
-#jobs li { padding: 8px 14px; border-bottom: 1px solid var(--line); }
-#jobs .st { float: right; font-weight: 500; }
+/* ---------- правая колонка: экспорт и очередь ---------- */
+#viewer { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+#mainCol { min-width: 0; }
+#side { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 16px; max-height: calc(100vh - 88px); overflow: auto; }
+@media (max-width: 1200px) { #viewer { grid-template-columns: 1fr; } #side { position: static; max-height: none; } }
+#side .panel { padding: 16px; }
+#exportPane .form { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+#exportPane .form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+#exportPane .form label.chk { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+#exportPane select { width: 100%; }
+#outSpec { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0 0 12px; padding: 12px; background: var(--canvas);
+  border-radius: var(--radius-btn); font-size: 12px; }
+#outSpec dt { color: var(--muted); }
+#outSpec dd { margin: 0; color: var(--text); word-break: break-all; }
+.exp-sum { margin-bottom: 10px; }
+button.wide { width: 100%; }
+#jobs ul { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+#jobs li { padding: 8px 0; border-top: 1px solid var(--line); }
+#jobs li:first-child { border-top: none; }
+#jobs li.empty-q { padding: 4px 0; }
+#jobs .st { float: right; font-weight: 500; margin-left: 8px; }
 #jobs .st.done { color: #12764f; } #jobs .st.error { color: var(--shake); } #jobs .st.running { color: var(--blue); }
 #jobs .err { color: var(--shake); white-space: pre-wrap; word-break: break-all; }
-#jobs .file { color: var(--muted); word-break: break-all; }
+#jobs .file { color: var(--muted); word-break: break-all; margin-top: 2px; }
 
 /* ---------- диалог выбора папок ---------- */
 dialog { border: 1px solid var(--line); border-radius: var(--radius-card); padding: 0; width: min(1120px, calc(100vw - 32px));

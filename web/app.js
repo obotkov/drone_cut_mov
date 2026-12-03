@@ -252,7 +252,52 @@ function renderSegs() {
 function updSummary() {
   const on = state.segs.filter((s) => s.on);
   $("#segSummary").textContent = `${on.length} из ${state.segs.length} · ${on.reduce((a, s) => a + s.end - s.start, 0).toFixed(1)} с`;
+  renderOutSpec();
 }
+
+// ---------------- выходные настройки экспорта ----------------
+function renderOutSpec() {
+  const info = state.cfg?.codec_info?.[$("#codec").value];
+  const c = state.clip, m = c?.meta;
+  const on = state.segs.filter((s) => s.on);
+  const rows = [];
+  if (info) {
+    rows.push(["Контейнер", `${info.container} (${info.ext})`]);
+    rows.push(["Кодек", info.codec]);
+    rows.push(["Цвет", info.bit_depth]);
+    rows.push(["Качество", info.quality]);
+    rows.push(["Кодирование", info.gpu && state.cfg.gpu ? `GPU (${info.gpu})` : `CPU (${info.cpu})`]);
+  }
+  if (m) {
+    let res = `${m.width}×${m.height}`;
+    if ($("#stabilize").checked) res += " (кроп при стабилизации)";
+    rows.push(["Разрешение", res]);
+    rows.push(["Частота", `${m.fps.toFixed(2)} к/с, как в исходнике`]);
+  }
+  const lut = $("#exportLut").value;
+  rows.push(["Цвет. профиль", lut ? lut.replace(".cube", "") : "без изменений (как снято)"]);
+  rows.push(["Звук, метаданные", "убраны (GPS, серийник)"]);
+  if (state.cfg) {
+    const sub = c ? c.path.split("/").slice(-2, -1)[0] : "";
+    rows.push(["Папка", state.cfg.export_dir + (sub ? "/" + sub : "")]);
+  }
+  if (c && info) {
+    const s0 = on[0] || { start: 0, end: 10 };
+    const tag = [$("#stabilize").checked && "stab", lut && "lut"].filter(Boolean).join("_");
+    const stem = c.name.replace(/\.[^.]+$/, "");
+    rows.push(["Имя файла", `${stem}_01_${s0.start.toFixed(1).padStart(6, "0")}-${s0.end.toFixed(1).padStart(6, "0")}${tag ? "_" + tag : ""}${info.ext}`]);
+  }
+  const dl = $("#outSpec"); dl.innerHTML = "";
+  for (const [k, v] of rows) { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; dl.append(dt, dd); }
+  $("#codec").title = info?.note || "";
+  const total = on.reduce((a, s) => a + s.end - s.start, 0);
+  $("#expSummary").textContent = !c ? "Откройте клип, чтобы экспортировать его сегменты."
+    : !c.analysis ? "Сначала проанализируйте клип или добавьте сегмент вручную."
+    : on.length ? `Будет создано ${on.length} ${on.length === 1 ? "ролик" : on.length < 5 ? "ролика" : "роликов"}, всего ${total.toFixed(1)} с. ${info?.note || ""}`
+    : "Не выбрано ни одного сегмента.";
+  $("#exportBtn").disabled = !c || !on.length;
+}
+for (const id of ["#codec", "#exportLut", "#stabilize"]) $(id).addEventListener("change", renderOutSpec);
 $("#segAll").onchange = (e) => { state.segs.forEach((s) => (s.on = e.target.checked)); renderSegs(); };
 $("#addSeg").onclick = () => {
   const t = video.currentTime, d = state.clip.meta.duration;
@@ -331,16 +376,15 @@ async function pollJobs() {
   }
   const finished = [...state.analyzing].filter((p) => !nowAnalyzing.has(p));
   state.analyzing = nowAnalyzing;
-  $("#jobCount").textContent = active ? `· в работе ${active}` : "";
-  $("#jobs").classList.toggle("hidden", !jobs.length);
-  if (active && !lastActive) $("#jobs").classList.remove("collapsed");
+  $("#jobCount").textContent = active ? `в работе ${active}` : "";
+  if (!jobs.length) ul.innerHTML = `<li class="muted small empty-q">Пока пусто. Здесь появятся анализ и экспорт.</li>`;
   for (const j of jobs.slice(0, 30)) {
     const li = document.createElement("li");
     const name = j.kind === "analyze" ? "анализ " + j.title.split("/").pop() : "экспорт " + j.title;
     const st = { queued: "в очереди", running: "идёт…", done: "готово", error: "ошибка" }[j.status];
     li.innerHTML = `<span class="st ${j.status}">${st}</span>${name}` +
       (j.error ? `<div class="err">${j.error.slice(0, 300)}</div>` : "") +
-      (j.result?.file ? `<div class="file">${j.result.file} · ${(j.result.size / 1e6).toFixed(1)} МБ</div>` : "");
+      (j.result?.file ? `<div class="file" title="${j.result.file}">${j.result.file.split("/").pop()} · ${(j.result.size / 1e6).toFixed(1)} МБ</div>` : "");
     ul.append(li);
   }
   // анализ закончился — обновим список и открытый клип
@@ -357,7 +401,6 @@ async function pollJobs() {
 }
 
 // ---------------- управление ----------------
-$("#jobs .jobs-h").onclick = () => $("#jobs").classList.toggle("collapsed");
 $("#play").onclick = () => (video.paused ? video.play() : video.pause());
 $("#source").onchange = setSource;
 $("#lut").onchange = (e) => { loadLut(e.target.value); localStorageSet("lut", e.target.value); };
@@ -599,6 +642,7 @@ const under = (p, root) => p === root || p.startsWith(root.replace(/\/+$/, "") +
     const savedLut = localStorageGet("lut");
     if (gl && savedLut && state.cfg.luts.includes(savedLut)) { $("#lut").value = savedLut; loadLut(savedLut).catch((e) => showError("LUT: " + e.message)); }
     loop();
+    renderOutSpec();
   } catch (e) { showError(e.message); }
   // сохранённая папка могла быть убрана из исходников — тогда открываем первый корень
   const saved = localStorageGet("dir");
