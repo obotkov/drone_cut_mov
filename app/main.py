@@ -15,12 +15,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 from dataclasses import asdict, fields
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -33,6 +34,7 @@ DATA = Path(os.environ.get("DATA_DIR", BASE / "data")).resolve()
 SETTINGS = DATA / "settings.json"
 CACHE = DATA / "cache"
 THUMBS = DATA / "thumbs"
+UPLOADS = Path(os.environ.get("UPLOAD_DIR", DATA / "uploads")).resolve()
 LUT_DIR = Path(os.environ.get("LUT_DIR", BASE / "luts")).resolve()
 HWACCEL = os.environ.get("HWACCEL", "auto")
 
@@ -152,6 +154,7 @@ def config():
         "codecs": list(export.CODECS),
         "export_dir": str(EXPORTS),
         "lan_urls": lan_urls(),
+        "upload_dir": str(UPLOADS),
         "thresholds": asdict(analysis.Thresholds()),
     }
 
@@ -211,6 +214,85 @@ def set_folders(req: FoldersReq):
         EXPORTS = p
     _save_settings()
     return {"roots": [str(r) for r in ROOTS], "export_dir": str(EXPORTS)}
+
+
+# ---------- загрузка с устройства, где открыт браузер ----------
+# Браузер не даёт сайту читать папки на Mac напрямую, поэтому файлы
+# копируются на сервер: выбор папки/перетаскивание -> потоковая загрузка
+# в $DATA_DIR/uploads/<имя папки>/. Докачка после обрыва поддерживается.
+
+UPLOAD_EXT = {".mp4", ".mov", ".lrf", ".srt"}
+
+
+def _clean(name: str, what: str) -> str:
+    name = Path(name.replace("\\", "/")).name.strip()
+    name = re.sub(r"[^\w.\- ()\[\]]+", "_", name)
+    if not name or name.startswith("."):
+        raise HTTPException(400, f"недопустимое имя {what}")
+    return name[:180]
+
+
+def _upload_target(folder: str, name: str) -> Path:
+    fname = _clean(name, "файла")
+    if Path(fname).suffix.lower() not in UPLOAD_EXT:
+        raise HTTPException(400, f"можно загружать только MP4/MOV/LRF/SRT: {fname}")
+    d = UPLOADS / _clean(folder, "папки")
+    return d / fname
+
+
+def _ensure_upload_root():
+    if UPLOADS not in ROOTS:
+        ROOTS.append(UPLOADS)
+        _save_settings()
+
+
+class UploadFile_(BaseModel):
+    name: str
+    size: int
+
+
+class UploadPlanReq(BaseModel):
+    folder: str
+    files: list[UploadFile_]
+
+
+@app.post("/api/upload/plan")
+def upload_plan(req: UploadPlanReq):
+    """Какие файлы ещё нужно загрузить и с какого байта продолжать."""
+    out = []
+    for f in req.files:
+        t = _upload_target(req.folder, f.name)
+        if t.exists() and t.stat().st_size == f.size:
+            out.append({"name": f.name, "status": "done", "offset": f.size})
+            continue
+        part = t.with_name(t.name + ".part")
+        off = part.stat().st_size if part.exists() and part.stat().st_size <= f.size else 0
+        out.append({"name": f.name, "status": "todo", "offset": off})
+    d = UPLOADS / _clean(req.folder, "папки")
+    return {"dir": str(d), "files": out}
+
+
+@app.put("/api/upload")
+async def upload(request: Request, folder: str, name: str, total: int, offset: int = 0):
+    t = _upload_target(folder, name)
+    t.parent.mkdir(parents=True, exist_ok=True)
+    part = t.with_name(t.name + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    if offset and offset != have:
+        raise HTTPException(409, f"смещение не совпадает: на сервере {have} байт")
+    mode = "ab" if offset else "wb"
+    written = offset
+    with open(part, mode) as fh:
+        async for chunk in request.stream():
+            fh.write(chunk)
+            written += len(chunk)
+            if written > total:
+                raise HTTPException(400, "файл больше заявленного размера")
+    if written == total:
+        os.replace(part, t)
+        _ensure_upload_root()
+        return {"done": True, "path": str(t), "dir": str(t.parent)}
+    return {"done": False, "received": written}
 
 
 @app.get("/api/browse")

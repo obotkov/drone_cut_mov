@@ -111,7 +111,21 @@
 <dialog id="foldersDlg">
   <form method="dialog" class="dlg">
     <div class="dlg-h"><h3>Папки</h3><button value="cancel" class="text" aria-label="Закрыть">✕</button></div>
-    <p class="muted small">Папки на сервере (компьютере, где запущен Cut Movie). Сетевые шары NAS или Mac должны быть уже подключены к нему.</p>
+    <div class="dlg-sec device">
+      <div class="lbl">С этого устройства</div>
+      <div id="dropZone" class="drop">
+        <div class="drop-t">Перетащите сюда папку с карты дрона</div>
+        <div class="muted small">или</div>
+        <div class="drop-b">
+          <button type="button" id="pickDir" class="ghost">Выбрать папку…</button>
+          <button type="button" id="pickFiles" class="text">файлы…</button>
+        </div>
+        <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
+        <input type="file" id="filesInput" multiple accept=".mp4,.MP4,.mov,.MOV,.lrf,.LRF,.srt,.SRT" hidden>
+      </div>
+      <p class="muted small hint">Файлы копируются на сервер в <code id="uploadDirVal"></code>: сначала SRT и LRF, потом MP4.
+        Оборванная загрузка продолжится с места остановки. Для больших объёмов удобнее подключить папку Mac к серверу по SMB (см. README) — тогда копировать ничего не нужно.</p>
+    </div>
     <div class="dlg-sec">
       <div class="lbl">Папки с видео</div>
       <ul id="rootList"></ul>
@@ -121,7 +135,7 @@
       <div class="exportRow"><code id="exportDirVal"></code></div>
     </div>
     <div class="dlg-sec picker">
-      <div class="lbl">Выбрать папку</div>
+      <div class="lbl">Папка на сервере</div>
       <div id="fsShortcuts" class="shortcuts"></div>
       <div class="fsPath"><input id="fsPath" type="text" spellcheck="false"><button type="button" id="fsGo" class="ghost">Перейти</button></div>
       <ul id="fsDirs"></ul>
@@ -134,6 +148,12 @@
     </div>
   </form>
 </dialog>
+
+<div id="upload" hidden>
+  <div class="up-h"><span id="upTitle">Загрузка</span><button type="button" id="upCancel" class="text small">Отменить</button></div>
+  <div class="bar"><div id="upBar"></div></div>
+  <div id="upInfo" class="muted small"></div>
+</div>
 
 <div id="jobs" class="collapsed hidden"><div class="jobs-h">Задачи <span id="jobCount"></span> ▾</div><ul></ul></div>
 <script src="app.js"></script>

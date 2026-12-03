@@ -186,7 +186,26 @@ dialog::backdrop { background: rgba(246, 245, 244, .7); backdrop-filter: blur(2p
 #fsDirs li:hover { background: var(--hover); }
 #fsDirs li .n { margin-left: auto; color: var(--muted); font-size: 12px; }
 #fsDirs li.up { color: var(--blue); font-weight: 500; }
+#fsInfo { flex-basis: 100%; }
 .fsActions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+
+/* ---------- загрузка с устройства ---------- */
+.drop { border: 1.5px dashed var(--line-2); border-radius: var(--radius-card); padding: 20px; text-align: center;
+  display: flex; flex-direction: column; gap: 6px; align-items: center; transition: background var(--ease), border-color var(--ease); }
+.drop.over, body.dragging .drop { border-color: var(--blue); background: var(--sky-tint); }
+.drop-t { font-weight: 600; color: var(--ink); }
+.drop-b { display: flex; gap: 8px; }
+.hint { margin: 8px 0 0 !important; }
+#upload { position: fixed; left: 16px; bottom: 16px; width: 360px; background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius-card); padding: 12px 14px; box-shadow: 0px 4px 12px rgba(0,0,0,.1); z-index: 6; }
+.up-h { display: flex; align-items: center; justify-content: space-between; font-weight: 500; margin-bottom: 8px; }
+.up-h button { padding: 2px 8px; color: var(--muted); }
+.bar { height: 6px; background: var(--canvas); border-radius: 9999px; overflow: hidden; margin-bottom: 6px; }
+#upBar { height: 100%; width: 0; background: var(--blue); transition: width 200ms ease; }
+#upInfo { word-break: break-all; }
+body.dragging::after { content: "Отпустите, чтобы загрузить на сервер"; position: fixed; inset: 12px; border: 2px dashed var(--blue);
+  border-radius: var(--radius-card); background: rgba(230, 243, 254, .85); display: flex; align-items: center; justify-content: center;
+  font: 600 20px var(--font); color: var(--blue); z-index: 20; pointer-events: none; }
 
 @media (max-width: 760px) {
   main { flex-direction: column; height: auto; }

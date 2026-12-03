@@ -357,6 +357,7 @@ function renderFolderLists() {
     ul.append(li);
   }
   $("#exportDirVal").textContent = state.cfg.export_dir;
+  $("#uploadDirVal").textContent = state.cfg.upload_dir;
 }
 async function saveFolders(body) {
   try {
@@ -395,6 +396,126 @@ $("#fsGo").onclick = () => fsOpen($("#fsPath").value.trim());
 $("#fsPath").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fsOpen($("#fsPath").value.trim()); } });
 $("#fsAddRoot").onclick = async () => { await saveFolders({ roots: [...state.cfg.roots, fsCur] }); $("#fsAddRoot").disabled = true; };
 $("#fsSetExport").onclick = () => saveFolders({ export_dir: fsCur });
+
+// ---------------- загрузка с этого устройства ----------------
+const UP_EXT = /\.(mp4|mov|lrf|srt)$/i;
+const upRank = (n) => (/\.srt$/i.test(n) ? 0 : /\.lrf$/i.test(n) ? 1 : 2);   // сначала лёгкие файлы
+const fmtSize = (b) => (b > 1e9 ? (b / 1e9).toFixed(2) + " ГБ" : (b / 1e6).toFixed(1) + " МБ");
+let upXhr = null, upCancelled = false;
+
+async function entriesToFiles(items) {
+  // перетаскивание папки: обходим её рекурсивно
+  const out = [];
+  const walk = async (entry, prefix) => {
+    if (entry.isFile) {
+      const f = await new Promise((res, rej) => entry.file(res, rej));
+      out.push({ file: f, rel: prefix + f.name });
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      let batch;
+      do {
+        batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        for (const e of batch) await walk(e, prefix + entry.name + "/");
+      } while (batch.length);
+    }
+  };
+  for (const it of items) { const e = it.webkitGetAsEntry && it.webkitGetAsEntry(); if (e) await walk(e, ""); }
+  return out;
+}
+
+function putChunk(url, blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest(); upXhr = x;
+    x.open("PUT", url);
+    x.upload.onprogress = (e) => onProgress(e.loaded);
+    x.onload = () => (x.status < 300 ? resolve(JSON.parse(x.responseText)) : reject(new Error(x.responseText || x.status)));
+    x.onerror = () => reject(new Error("сеть недоступна"));
+    x.onabort = () => reject(new Error("отменено"));
+    x.send(blob);
+  });
+}
+
+async function uploadFiles(list) {
+  // list: [{file, rel}] ; rel = "Папка/DJI_..MP4" при выборе папки
+  list = list.filter(({ file }) => UP_EXT.test(file.name) && !file.name.startsWith("."));
+  if (!list.length) return alert("Не нашлось файлов MP4, MOV, LRF или SRT");
+  const top = list.find((x) => x.rel.includes("/"))?.rel.split("/")[0];
+  const folder = top || "upload-" + new Date().toISOString().slice(0, 10);
+  list.sort((a, b) => upRank(a.file.name) - upRank(b.file.name) || a.file.name.localeCompare(b.file.name));
+  if (dlg.open) dlg.close();
+  const box = $("#upload"); box.hidden = false; upCancelled = false;
+  $("#upTitle").textContent = `Загрузка «${folder}»`;
+  let plan;
+  try { plan = await api("/api/upload/plan", { folder, files: list.map(({ file }) => ({ name: file.name, size: file.size })) }); }
+  catch (e) { $("#upInfo").textContent = "Ошибка: " + e.message; return; }
+  const offs = Object.fromEntries(plan.files.map((f) => [f.name, f]));
+  const total = list.reduce((a, { file }) => a + file.size, 0);
+  let done = list.reduce((a, { file }) => a + (offs[file.name]?.status === "done" ? file.size : 0), 0);
+  const t0 = performance.now(), base = done;
+  let lastRefresh = 0;
+  const show = (extra) => {
+    $("#upBar").style.width = (total ? (done / total) * 100 : 100).toFixed(1) + "%";
+    const sp = (done - base) / Math.max(0.5, (performance.now() - t0) / 1000);
+    const left = sp > 0 ? Math.round((total - done) / sp) : 0;
+    $("#upInfo").textContent = `${fmtSize(done)} из ${fmtSize(total)}` + (sp > 0 && done < total ? ` · ${fmtSize(sp)}/с · осталось ~${left > 90 ? Math.round(left / 60) + " мин" : left + " с"}` : "") + (extra ? "\n" + extra : "");
+  };
+  show();
+  for (const { file } of list) {
+    if (upCancelled) break;
+    const st = offs[file.name];
+    if (st?.status === "done") continue;
+    let off = st?.offset || 0;
+    const startDone = done - 0;
+    done += off;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const url = `/api/upload?folder=${enc(folder)}&name=${enc(file.name)}&total=${file.size}&offset=${off}`;
+        const before = done;
+        const r = await putChunk(url, file.slice(off), (loaded) => { done = before + loaded; show(file.name); });
+        done = startDone + file.size;
+        if (r.done && /\.(mp4|mov)$/i.test(file.name) && performance.now() - lastRefresh > 3000) {
+          lastRefresh = performance.now();
+          refreshAfterUpload(r.dir);
+        }
+        break;
+      } catch (e) {
+        if (upCancelled) break;
+        if (attempt === 2) { $("#upInfo").textContent = `Ошибка на ${file.name}: ${e.message}. Повторите — загрузка продолжится с места остановки.`; return; }
+        // докачка: узнаём, сколько уже на сервере
+        const p = await api("/api/upload/plan", { folder, files: [{ name: file.name, size: file.size }] }).catch(() => null);
+        off = p?.files[0]?.offset || 0; done = startDone + off;
+      }
+    }
+  }
+  if (upCancelled) { $("#upInfo").textContent = "Отменено. Уже загруженное сохранено, повторная загрузка продолжит с места остановки."; return; }
+  show("Готово. Запускаю анализ…");
+  state.cfg = await api("/api/config");
+  await browse(plan.dir).catch(() => {});
+  await api("/api/analyze", { folder: plan.dir }).catch(() => {});
+  pollJobs();
+  setTimeout(() => { if (!upXhr || upXhr.readyState === 4) $("#upload").hidden = true; }, 6000);
+}
+async function refreshAfterUpload(dir) {
+  state.cfg = await api("/api/config");
+  if (!state.dir?.path || state.dir.path === dir) browse(dir).catch(() => {});
+}
+$("#upCancel").onclick = () => { upCancelled = true; if (upXhr) upXhr.abort(); $("#upload").hidden = true; };
+$("#pickDir").onclick = () => $("#dirInput").click();
+$("#pickFiles").onclick = () => $("#filesInput").click();
+$("#dirInput").onchange = (e) => { uploadFiles([...e.target.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name }))); e.target.value = ""; };
+$("#filesInput").onchange = (e) => { uploadFiles([...e.target.files].map((f) => ({ file: f, rel: f.name }))); e.target.value = ""; };
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+window.addEventListener("drop", async (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+  const items = [...e.dataTransfer.items];
+  const list = items.length && items[0].webkitGetAsEntry ? await entriesToFiles(items) : [...e.dataTransfer.files].map((f) => ({ file: f, rel: f.name }));
+  uploadFiles(list);
+});
 
 function showLan() {
   const urls = state.cfg.lan_urls || [];
