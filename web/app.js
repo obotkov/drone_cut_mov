@@ -218,6 +218,7 @@ tl.addEventListener("click", (e) => {
 });
 
 function tick() {
+  updateThNow();
   $("#time").textContent = `${fmt(video.currentTime)} / ${fmt(video.duration)}`;
   $("#play").textContent = video.paused ? "▶" : "❚❚";
   const ls = state.loopSeg;
@@ -315,25 +316,91 @@ function renderDefects() {
     ul.append(li);
   }
 }
-const TH_LABELS = {
-  shake_pct: "тряска, % кадра", pan_pct_s: "панорама, %/с", pan_accel_pct_s2: "рывок, %/с²", roll_deg_s: "крен, °/с",
-  course_deg_s: "поворот по GPS, °/с", gimbal_deg_s: "подвес, °/с", clip_frac: "доля засвета", luma_jump: "скачок яркости",
-  blur_rel: "мыло (доля медианы)", min_len: "мин. длина, с", max_len: "макс. длина, с", trim: "отступ, с",
-};
+// Пороги брака: группы, подписи, единицы, шаг и какой ряд анализа показывать как «сейчас»
+const TH_GROUPS = [
+  { title: "Тряска", color: "--shake", items: [
+    { k: "shake_pct", label: "Дрожание кадра", unit: "% ширины", step: 0.05, series: "shake", hint: "Мелкое высокочастотное дрожание картинки (ветер, вибрации)" },
+  ] },
+  { title: "Резкий поворот", color: "--turn", items: [
+    { k: "pan_pct_s", label: "Скорость панорамы", unit: "%/с", step: 1, series: "pan", hint: "Насколько быстро картинка уезжает вбок (рысканье)" },
+    { k: "pan_accel_pct_s2", label: "Рывок", unit: "%/с²", step: 1, series: "pan_acc", hint: "Резкое начало или остановка движения камеры" },
+    { k: "roll_deg_s", label: "Вращение горизонта", unit: "°/с", step: 0.5, series: "roll", hint: "Крен кадра" },
+    { k: "course_deg_s", label: "Поворот по GPS", unit: "°/с", step: 1, series: "course_rate", hint: "Изменение курса дрона по телеметрии SRT" },
+    { k: "gimbal_deg_s", label: "Поворот подвеса", unit: "°/с", step: 1, series: "gimbal_yaw_rate", hint: "Если модель пишет углы подвеса в SRT" },
+  ] },
+  { title: "Засвет и экспозиция", color: "--over", items: [
+    { k: "clip_frac", label: "Доля выбитых пикселей", unit: "%", step: 0.5, pct: true, series: "clip", hint: "Пиксели ярче «уровня засвета» — пересвеченное небо, блики" },
+    { k: "clip_level", label: "Уровень засвета", unit: "из 255", step: 1, hint: "С какой яркости пиксель считается выбитым" },
+    { k: "luma_jump", label: "Скачок яркости", unit: "из 255 за 0.5 с", step: 1, hint: "Резкая смена яркости кадра" },
+    { k: "exposure_jump_stops", label: "Скачок экспозиции", unit: "стопов", step: 0.1, series: "exposure_jump", hint: "Изменение ISO/выдержки по SRT" },
+    { k: "crush_frac", label: "Провал в тенях", unit: "% кадра", step: 1, pct: true, series: "crush", hint: "Доля почти чёрных пикселей" },
+  ] },
+  { title: "Мыло", color: "--blur", items: [
+    { k: "blur_rel", label: "Резкость ниже", unit: "× медианы клипа", step: 0.05, hint: "Кадр мыльный, если резкость меньше этой доли от обычной для клипа" },
+  ] },
+  { title: "Сегменты для стоков", color: "--good", items: [
+    { k: "min_len", label: "Минимальная длина", unit: "с", step: 0.5 },
+    { k: "max_len", label: "Максимальная длина", unit: "с", step: 1 },
+    { k: "trim", label: "Отступ от брака", unit: "с", step: 0.1 },
+  ] },
+];
 function renderThresholds() {
   const box = $("#thresholds"); box.innerHTML = "";
-  const th = state.clip.analysis?.thresholds || state.cfg.thresholds;
-  for (const [k, label] of Object.entries(TH_LABELS)) {
-    const l = document.createElement("label"); l.textContent = label;
-    const i = document.createElement("input"); i.type = "number"; i.step = "any"; i.value = th[k]; i.dataset.k = k;
-    box.append(l, i);
+  const th = state.clip?.analysis?.thresholds || state.cfg.thresholds;
+  const defaults = state.cfg.thresholds;
+  for (const g of TH_GROUPS) {
+    const sec = document.createElement("div"); sec.className = "th-group";
+    sec.innerHTML = `<div class="th-title"><span class="dot" style="background:var(${g.color})"></span>${g.title}</div>`;
+    for (const it of g.items) {
+      const row = document.createElement("div"); row.className = "th-row"; row.title = it.hint || "";
+      const val = it.pct ? +(th[it.k] * 100).toFixed(3) : th[it.k];
+      row.innerHTML = `<div class="th-l"><span class="th-name"></span><span class="th-now mono" data-series="${it.series || ""}" data-pct="${it.pct ? 1 : 0}"></span></div>
+        <div class="th-in"><input type="number" step="${it.step}" min="0"><span class="th-u">${it.unit}</span></div>`;
+      row.querySelector(".th-name").textContent = it.label;
+      const inp = row.querySelector("input"); inp.value = val; inp.dataset.k = it.k; inp.dataset.pct = it.pct ? 1 : 0;
+      const def = it.pct ? +(defaults[it.k] * 100).toFixed(3) : defaults[it.k];
+      if (+val !== +def) inp.classList.add("changed");
+      inp.addEventListener("input", () => { inp.classList.toggle("changed", +inp.value !== +def); $("#thMsg").textContent = "Изменено — нажмите «Применить к клипу»."; });
+      sec.append(row);
+    }
+    box.append(sec);
   }
+  updateThNow();
+  $("#resegment").disabled = !state.clip?.analysis;
+}
+function readThresholds() {
+  const out = {};
+  document.querySelectorAll("#thresholds input").forEach((i) => (out[i.dataset.k] = i.dataset.pct === "1" ? +i.value / 100 : +i.value));
+  return out;
+}
+// значение показателя для кадра под курсором
+function updateThNow() {
+  const a = state.clip?.analysis;
+  const i = a ? Math.min(a.t.length - 1, Math.max(0, Math.floor((video.currentTime || 0) / a.thresholds.step))) : -1;
+  document.querySelectorAll("#thresholds .th-now").forEach((el) => {
+    const arr = a && el.dataset.series && a[el.dataset.series];
+    const v = arr ? arr[i] : null;
+    el.textContent = v == null ? "" : "сейчас " + (el.dataset.pct === "1" ? (v * 100).toFixed(1) : Math.abs(v).toFixed(v < 10 ? 2 : 1));
+  });
 }
 $("#resegment").onclick = async () => {
-  const thresholds = {}; document.querySelectorAll("#thresholds input").forEach((i) => (thresholds[i.dataset.k] = +i.value));
-  const r = await api("/api/resegment", { paths: [state.clip.path], thresholds });
+  const r = await api("/api/resegment", { paths: [state.clip.path], thresholds: readThresholds() });
   state.clip.analysis = r.analysis; state.segs = r.analysis.segments.map((s) => ({ ...s, on: true }));
-  renderSegs(); renderDefects();
+  renderSegs(); renderDefects(); renderThresholds();
+  $("#thMsg").textContent = `Готово: ${r.analysis.segments.length} сегм., ${r.analysis.defects.length} участков брака.`;
+  if (state.dir?.path) browse(state.dir.path);
+};
+$("#thSave").onclick = async () => {
+  const r = await api("/api/thresholds", { thresholds: readThresholds() });
+  state.cfg.thresholds = r.thresholds; renderThresholds();
+  $("#thMsg").textContent = "Сохранено: эти пороги будут использоваться для новых анализов.";
+};
+$("#thReset").onclick = async () => {
+  const r = await api("/api/thresholds", { thresholds: null });
+  state.cfg.thresholds = r.thresholds;
+  if (state.clip?.analysis) state.clip.analysis.thresholds = { ...state.clip.analysis.thresholds, ...r.thresholds };
+  renderThresholds();
+  $("#thMsg").textContent = "Заводские значения восстановлены. Нажмите «Применить к клипу», чтобы пересчитать этот клип.";
 };
 
 // ---------------- анализ / экспорт / задачи ----------------

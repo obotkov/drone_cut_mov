@@ -45,7 +45,7 @@ luts.ensure_builtin(LUT_DIR)
 
 def _load_settings() -> dict:
     env_roots = [p for p in os.environ.get("MEDIA_ROOTS", str(BASE / "samples")).split(":") if p]
-    st = {"roots": env_roots, "export_dir": os.environ.get("EXPORT_DIR", str(DATA / "exports"))}
+    st = {"roots": env_roots, "export_dir": os.environ.get("EXPORT_DIR", str(DATA / "exports")), "thresholds": {}}
     try:
         saved = json.loads(SETTINGS.read_text())
     except (FileNotFoundError, ValueError):
@@ -62,11 +62,12 @@ def _load_settings() -> dict:
 _settings = _load_settings()
 ROOTS: list[Path] = [Path(p).resolve() for p in _settings["roots"]]
 EXPORTS = Path(_settings["export_dir"]).resolve()
+DEFAULT_TH: dict = dict(_settings.get("thresholds") or {})   # пороги, сохранённые как стандарт
 
 
 def _save_settings() -> None:
-    SETTINGS.write_text(json.dumps({"roots": [str(r) for r in ROOTS], "export_dir": str(EXPORTS)},
-                                   ensure_ascii=False, indent=2))
+    SETTINGS.write_text(json.dumps({"roots": [str(r) for r in ROOTS], "export_dir": str(EXPORTS),
+                                    "thresholds": DEFAULT_TH}, ensure_ascii=False, indent=2))
 
 
 def lan_urls(port: int | None = None) -> list[str]:
@@ -156,7 +157,8 @@ def config():
         "export_dir": str(EXPORTS),
         "lan_urls": lan_urls(),
         "upload_dir": str(UPLOADS),
-        "thresholds": asdict(analysis.Thresholds()),
+        "thresholds": asdict(_thresholds(None)),
+        "builtin_thresholds": asdict(analysis.Thresholds()),
     }
 
 
@@ -344,9 +346,10 @@ class AnalyzeReq(BaseModel):
 
 
 def _thresholds(d: dict | None) -> analysis.Thresholds:
+    """Встроенные пороги ← сохранённые как стандарт ← переданные в запросе."""
     th = analysis.Thresholds()
     allowed = {f.name for f in fields(th)}
-    for k, v in (d or {}).items():
+    for k, v in {**DEFAULT_TH, **(d or {})}.items():
         if k in allowed:
             setattr(th, k, type(getattr(th, k))(v))
     return th
@@ -388,6 +391,20 @@ def resegment(req: AnalyzeReq):
     a.update(analysis.flag_series(a, th))
     cache_file(p).write_text(json.dumps(a))
     return {"analysis": a, "summary": summary(a)}
+
+
+class ThresholdsReq(BaseModel):
+    thresholds: dict | None = None   # None — сбросить к встроенным
+
+
+@app.post("/api/thresholds")
+def save_thresholds(req: ThresholdsReq):
+    """Сохранить пороги как стандарт для новых анализов."""
+    DEFAULT_TH.clear()
+    if req.thresholds:
+        DEFAULT_TH.update(asdict(_thresholds(req.thresholds)))
+    _save_settings()
+    return {"thresholds": asdict(_thresholds(None))}
 
 
 class ExportReq(BaseModel):
