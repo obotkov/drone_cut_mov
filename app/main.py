@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import analysis, export, luts
+from . import analysis, export, luts, models
 from .jobs import JobQueue
 
 BASE = Path(__file__).resolve().parent.parent
@@ -38,6 +38,7 @@ UPLOADS = Path(os.environ.get("UPLOAD_DIR", DATA / "uploads")).resolve()
 LUT_DIR = Path(os.environ.get("LUT_DIR", BASE / "luts")).resolve()
 HWACCEL = os.environ.get("HWACCEL", "auto")
 
+models.MODEL_DIR = Path(os.environ.get("MODEL_DIR", DATA / "models")).resolve()
 for d in (CACHE, THUMBS):
     d.mkdir(parents=True, exist_ok=True)
 luts.ensure_builtin(LUT_DIR)
@@ -45,7 +46,8 @@ luts.ensure_builtin(LUT_DIR)
 
 def _load_settings() -> dict:
     env_roots = [p for p in os.environ.get("MEDIA_ROOTS", str(BASE / "samples")).split(":") if p]
-    st = {"roots": env_roots, "export_dir": os.environ.get("EXPORT_DIR", str(DATA / "exports")), "thresholds": {}}
+    st = {"roots": env_roots, "export_dir": os.environ.get("EXPORT_DIR", str(DATA / "exports")), "thresholds": {},
+          "models": {}}
     try:
         saved = json.loads(SETTINGS.read_text())
     except (FileNotFoundError, ValueError):
@@ -63,11 +65,13 @@ _settings = _load_settings()
 ROOTS: list[Path] = [Path(p).resolve() for p in _settings["roots"]]
 EXPORTS = Path(_settings["export_dir"]).resolve()
 DEFAULT_TH: dict = dict(_settings.get("thresholds") or {})   # пороги, сохранённые как стандарт
+MODELS = models.ModelSettings.from_dict(_settings.get("models"))  # какие нейросети включены
 
 
 def _save_settings() -> None:
     SETTINGS.write_text(json.dumps({"roots": [str(r) for r in ROOTS], "export_dir": str(EXPORTS),
-                                    "thresholds": DEFAULT_TH}, ensure_ascii=False, indent=2))
+                                    "thresholds": DEFAULT_TH, "models": asdict(MODELS)},
+                                   ensure_ascii=False, indent=2))
 
 
 def lan_urls(port: int | None = None) -> list[str]:
@@ -136,11 +140,13 @@ def summary(a: dict | None) -> dict | None:
     bad = {}
     for d in a.get("defects", []):
         bad[d["kind"]] = bad.get(d["kind"], 0) + d["end"] - d["start"]
+    segs = [s for s in a.get("segments", []) if not s.get("reject")]
     return {
-        "segments": len(a.get("segments", [])),
-        "usable_s": round(sum(s["end"] - s["start"] for s in a.get("segments", [])), 1),
+        "segments": len(segs),
+        "usable_s": round(sum(s["end"] - s["start"] for s in segs), 1),
         "defects_pct": {k: round(v / dur * 100) for k, v in bad.items()},
-        "best_score": max((s["score"] for s in a.get("segments", [])), default=None),
+        "best_score": max((s["score"] for s in segs), default=None),
+        "best_aesthetic": max((s["aesthetic"] for s in segs if "aesthetic" in s), default=None),
     }
 
 
@@ -159,6 +165,8 @@ def config():
         "upload_dir": str(UPLOADS),
         "thresholds": asdict(_thresholds(None)),
         "builtin_thresholds": asdict(analysis.Thresholds()),
+        "models": asdict(MODELS),
+        "default_vlm_prompt": models.DEFAULT_VLM_PROMPT,
     }
 
 
@@ -369,9 +377,11 @@ def analyze(req: AnalyzeReq):
         if str(p) in queue.active_paths():
             continue
 
-        def run(job, p=p):
+        ms = models.ModelSettings.from_dict(asdict(MODELS))
+
+        def run(job, p=p, ms=ms):
             job.log.append(f"анализ {p.name}")
-            res = analysis.analyze_clip(p, th, hwaccel=use_hwaccel())
+            res = analysis.analyze_clip(p, th, hwaccel=use_hwaccel(), models=ms, log=job.log.append)
             cache_file(p).write_text(json.dumps(res))
             return summary(res)
 
@@ -405,6 +415,66 @@ def save_thresholds(req: ThresholdsReq):
         DEFAULT_TH.update(asdict(_thresholds(req.thresholds)))
     _save_settings()
     return {"thresholds": asdict(_thresholds(None))}
+
+
+# ---------- анализ нейросетями (необязательно) ----------
+
+@app.get("/api/models/status")
+def models_status():
+    return {"settings": asdict(MODELS), **models.status(MODELS)}
+
+
+class ModelsReq(BaseModel):
+    settings: dict | None = None   # None — сбросить к встроенным
+
+
+@app.post("/api/models")
+def save_models(req: ModelsReq):
+    global MODELS
+    MODELS = models.ModelSettings.from_dict(req.settings)
+    _save_settings()
+    return {"settings": asdict(MODELS), **models.status(MODELS)}
+
+
+class ModelsRunReq(BaseModel):
+    paths: list[str] = []
+    folder: str | None = None
+    stages: list[str] | None = None   # по умолчанию — включённые в настройках
+    settings: dict | None = None      # настройки из интерфейса (ещё не сохранённые)
+
+
+@app.post("/api/models/run")
+def run_models(req: ModelsRunReq):
+    """Прогнать нейросети по уже проанализированным клипам (пороги не пересчитываются).
+    Непроанализированные клипы сначала проходят обычный анализ."""
+    ms = models.ModelSettings.from_dict(req.settings if req.settings is not None else asdict(MODELS))
+    stages = [s for s in (req.stages or ms.enabled_stages()) if s in models.STAGES]
+    if not stages:
+        raise HTTPException(400, "не выбрано ни одной модели")
+    targets = [safe_path(x) for x in req.paths]
+    if req.folder:
+        f = safe_path(req.folder)
+        targets += [e for e in sorted(f.iterdir()) if e.suffix.lower() in VIDEO_EXT]
+    jobs = []
+    for p in targets:
+        if str(p) in queue.active_paths():
+            continue
+
+        def run(job, p=p):
+            a = load_analysis(p)
+            if not a:
+                job.log.append(f"анализ {p.name}")
+                a = analysis.analyze_clip(p, _thresholds(None), hwaccel=use_hwaccel(), log=job.log.append)
+            th = _thresholds(a.get("thresholds"))
+            analysis.run_models(p, a, ms, th, stages, log=job.log.append)
+            cache_file(p).write_text(json.dumps(a))
+            errs = a.get("model_errors") or {}
+            if errs and all(s in errs for s in stages):
+                raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errs.items()))
+            return summary(a)
+
+        jobs.append(queue.submit("analyze", str(p), run).id)
+    return {"jobs": jobs, "stages": stages}
 
 
 class ExportReq(BaseModel):

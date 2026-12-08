@@ -67,6 +67,7 @@
           <span class="lg turn">резкий поворот</span>
           <span class="lg over">засвет / скачок экспозиции</span>
           <span class="lg blur">мыло / провал</span>
+          <span class="lg model">модели: CLIP / YOLO</span>
         </div>
       </div>
 
@@ -81,7 +82,7 @@
             <span id="segSummary" class="muted"></span>
           </div>
           <table id="segTable">
-            <thead><tr><th><input type="checkbox" id="segAll" checked></th><th>#</th><th>Начало</th><th>Конец</th><th>Длина</th><th>Оценка</th><th></th></tr></thead>
+            <thead><tr><th><input type="checkbox" id="segAll" checked></th><th>#</th><th>Начало</th><th>Конец</th><th>Длина</th><th>Оценка</th><th>Модели</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
           <div class="row">
@@ -112,6 +113,43 @@
     <div class="panel" id="jobs">
       <div class="panel-h"><h3>Очередь</h3><span id="jobCount" class="muted"></span></div>
       <ul></ul>
+    </div>
+    <div class="panel" id="modelsPane">
+      <div class="panel-h"><h3>Анализ моделями</h3><button id="mRefresh" class="text small" title="Проверить, что установлено и запущено">обновить</button></div>
+      <p class="muted small th-intro">Дополнение к порогам. Включённые модели работают при каждом анализе; пороги по ним — в «Порогах брака», группа «Модели».</p>
+      <div class="m-block">
+        <label class="chk"><input type="checkbox" id="mClip" data-m="clip_enabled"> <b>CLIP</b>: эстетика и поиск по описанию</label>
+        <div class="m-st" id="mClipSt"></div>
+        <label class="m-f"><span>Что ищем <span class="muted small">(необязательно)</span></span>
+          <input type="text" data-m="clip_query" placeholder="sunset over the sea" spellcheck="false"></label>
+        <p class="muted small">Запрос лучше писать по-английски. Пусто — только оценка красоты кадра 0–10.</p>
+      </div>
+      <div class="m-block">
+        <label class="chk"><input type="checkbox" id="mYolo" data-m="yolo_enabled"> <b>YOLO</b>: объекты в кадре</label>
+        <div class="m-st" id="mYoloSt"></div>
+        <div class="m-row">
+          <label class="m-f">Модель <select data-m="yolo_model">
+            <option value="yolo11n.pt">yolo11n — быстрая</option><option value="yolo11s.pt">yolo11s — баланс</option>
+            <option value="yolo11m.pt">yolo11m — точнее</option><option value="yolo11l.pt">yolo11l — точная</option></select></label>
+          <label class="m-f">Уверенность <input type="number" data-m="yolo_conf" step="0.05" min="0.05" max="0.95"></label>
+        </div>
+        <p class="muted small">Какие объекты нужны или запрещены — в порогах. С высоты люди мелкие: для них лучше yolo11m.</p>
+      </div>
+      <div class="m-block">
+        <label class="chk"><input type="checkbox" id="mVlm" data-m="vlm_enabled"> <b>VLM</b> через Ollama: описание и оценка</label>
+        <div class="m-st" id="mVlmSt"></div>
+        <label class="m-f">Модель <input type="text" data-m="vlm_model" list="vlmList" spellcheck="false"></label>
+        <datalist id="vlmList"></datalist>
+        <label class="m-f">Адрес Ollama <input type="text" data-m="ollama_url" spellcheck="false"></label>
+        <details><summary class="muted small">Промпт</summary><textarea data-m="vlm_prompt" rows="5"></textarea></details>
+        <p class="muted small">Медленная, поэтому смотрит только на сегменты, прошедшие пороги и CLIP/YOLO.</p>
+      </div>
+      <div class="th-actions">
+        <button id="mRun" class="ghost" title="Прогнать включённые модели по открытому клипу (пороги не пересчитываются)">Запустить для клипа</button>
+        <button id="mRunFolder" class="text" title="Прогнать включённые модели по всем клипам папки">для папки</button>
+        <button id="mSave" class="text" title="Применять эти модели ко всем новым анализам">Сохранить</button>
+      </div>
+      <div id="mMsg" class="muted small"></div>
     </div>
     <div class="panel" id="thPane">
       <div class="panel-h"><h3>Пороги брака</h3></div>

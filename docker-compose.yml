@@ -2,7 +2,10 @@
 # Для Podman см. README (раздел «Podman вместо Docker»).
 services:
   drone-review:
-    build: .
+    build:
+      context: .
+      args:
+        WITH_MODELS: "0"   # "1" — поставить CLIP и YOLO (образ станет больше на ~5 ГБ)
     image: drone-review:latest
     container_name: drone-review
     restart: unless-stopped
@@ -13,6 +16,10 @@ services:
       DATA_DIR: /data
       EXPORT_DIR: /exports
       HWACCEL: auto
+      # VLM: Ollama, запущенный на хосте (веса моделей кэшируются в /data/models)
+      OLLAMA_HOST: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # Исходники — только чтение. Слева пути на Fedora, куда смонтированы шары.
       - /mnt/nas/drone:/footage/nas:ro
