@@ -14,6 +14,10 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 RUN python3 -m venv /venv && /venv/bin/pip install --no-cache-dir -r requirements.txt
+# Нейросети (CLIP, YOLO) — по желанию: docker compose build --build-arg WITH_MODELS=1
+ARG WITH_MODELS=0
+COPY requirements-models.txt .
+RUN if [ "$WITH_MODELS" = "1" ]; then /venv/bin/pip install --no-cache-dir -r requirements-models.txt; fi
 ENV PATH=/venv/bin:$PATH
 
 COPY app ./app

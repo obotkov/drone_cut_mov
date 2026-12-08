@@ -21,6 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import models as mdl
 from . import srt as srtmod
 
 
@@ -45,6 +46,12 @@ class Thresholds:
     min_len: float = 5.0            # длина сегмента для стока, сек
     max_len: float = 20.0
     trim: float = 0.5               # отступ от краёв «грязных» участков
+    # пороги по моделям (0 / пусто — не использовать); см. app/models.py
+    aesthetic_min: float = 0.0      # эстетика CLIP ниже — брак, 0..10
+    match_min: float = 0.0          # совпадение с текстовым запросом ниже — брак, 0..100
+    objects_require: str = ""       # YOLO: в кадре должен быть хотя бы один из классов
+    objects_exclude: str = ""       # YOLO: в кадре не должно быть этих классов
+    vlm_min: float = 0.0            # оценка VLM ниже — сегмент снимается с отбора, 0..10
 
 
 def probe(path: str | Path) -> dict:
@@ -206,6 +213,8 @@ def flag_series(S: dict, th: Thresholds) -> dict:
     sharp_vals = [x for x in S.get("sharp", []) if x]
     sharp_med = float(np.median(sharp_vals)) if sharp_vals else None
 
+    require = mdl.parse_classes(th.objects_require)
+    exclude = mdl.parse_classes(th.objects_exclude)
     flags = []
     for i in range(n):
         f = set()
@@ -228,6 +237,18 @@ def flag_series(S: dict, th: Thresholds) -> dict:
             f.add("exposure_jump")
         if sharp_med and g("sharp", i) is not None and g("sharp", i) < sharp_med * th.blur_rel:
             f.add("blur")
+        # --- модели ---
+        if th.aesthetic_min > 0 and g("aesthetic", i) is not None and g("aesthetic", i) < th.aesthetic_min:
+            f.add("low_aesthetic")
+        if th.match_min > 0 and g("match", i) is not None and g("match", i) < th.match_min:
+            f.add("no_match")
+        objs = g("objects", i)
+        if objs is not None:
+            names = {k.lower() for k in objs}
+            if exclude & names:
+                f.add("object_excluded")
+            if require and not (require & names):
+                f.add("object_missing")
         flags.append(sorted(f))
     return {
         "flags": flags,
@@ -276,7 +297,15 @@ def find_segments(S: dict, th: Thresholds) -> list[dict]:
         plen = length / parts
         for p in range(parts):
             s, e = a2 + p * plen, a2 + (p + 1) * plen
-            segs.append({"start": round(s, 2), "end": round(e, 2), "score": _score(S, s, e, th)})
+            seg = {"start": round(s, 2), "end": round(e, 2), "score": _score(S, s, e, th)}
+            i0 = int(s / step)
+            seg.update(mdl.segment_stats(S, i0, max(i0 + 1, int(e / step))))
+            v = mdl.match_vlm(S.get("vlm"), s, e)
+            if v:
+                seg["vlm"] = {k: v[k] for k in ("score", "description", "tags")}
+                if th.vlm_min > 0 and v["score"] < th.vlm_min:
+                    seg["reject"] = f"VLM {v['score']:g}/10 < {th.vlm_min:g}"
+            segs.append(seg)
     return segs
 
 
@@ -316,7 +345,8 @@ def find_companions(video: Path) -> ClipFiles:
 
 
 def analyze_clip(video: Path, th: Thresholds | None = None, hwaccel: bool = False,
-                 use_proxy: bool = True) -> dict:
+                 use_proxy: bool = True, models: "mdl.ModelSettings | None" = None,
+                 log=print) -> dict:
     th = th or Thresholds()
     files = find_companions(video)
     meta = probe(video)
@@ -330,4 +360,20 @@ def analyze_clip(video: Path, th: Thresholds | None = None, hwaccel: bool = Fals
     res["analyzed_from"] = src.name
     res["color_md"] = (tele or {}).get("color_md")
     res["track"] = (tele or {}).get("track", [])
+    if models and models.enabled_stages():
+        run_models(video, res, models, th, models.enabled_stages(), log=log)
+    return res
+
+
+def run_models(video: Path, res: dict, models: "mdl.ModelSettings", th: Thresholds,
+               stages: list[str], log=print) -> dict:
+    """Нейросети поверх уже посчитанных порогов: CLIP/YOLO дают ряды и флаги,
+    затем VLM оценивает получившиеся сегменты-кандидаты."""
+    files = find_companions(video)
+    src = files.proxy or video
+    mdl.run_frame_models(src, res, models, stages, log=log)
+    res.update(flag_series(res, th))
+    if "vlm" in stages:
+        mdl.run_vlm_on_segments(src, res, models, log=log)
+        res.update(flag_series(res, th))
     return res

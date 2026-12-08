@@ -1,0 +1,8 @@
+# Необязательно: анализ нейросетями (CLIP и YOLO). Без этих пакетов инструмент
+# работает как раньше, только по порогам. VLM (Ollama) Python-пакетов не требует.
+# Колёса torch с PyPI для Linux уже собраны с CUDA 12.8+ — этого хватает для RTX 50xx.
+torch>=2.7
+torchvision>=0.22
+open_clip_torch>=3.0
+ultralytics>=8.3
+pillow

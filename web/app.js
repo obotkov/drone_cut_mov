@@ -120,6 +120,7 @@ async function browse(path) {
     $("#clips").innerHTML = `<li class="empty-list" style="border:none;background:none;cursor:default">В этой папке нет видео</li>`;
   }
   $("#analyzeFolder").disabled = !d.path || !d.clips.length;
+  updateModelsButtons();
   localStorageSet("dir", d.path || "");
 }
 function clipItem(c) {
@@ -130,7 +131,8 @@ function clipItem(c) {
   if (c.analyzing) tags += `<span class="tag">анализ…</span>`;
   else if (s) {
     tags += `<span class="tag g">${s.segments} сегм · ${Math.round(s.usable_s)}с</span>`;
-    for (const [k, v] of Object.entries(s.defects_pct)) if (v >= 3) tags += `<span class="tag ${k === "shake" ? "r" : k === "turn" ? "o" : "y"}">${DEF[k]?.label || k} ${v}%</span>`;
+    if (s.best_aesthetic != null) tags += `<span class="tag m" title="Лучшая эстетика сегмента (CLIP), из 10">★ ${s.best_aesthetic}</span>`;
+    for (const [k, v] of Object.entries(s.defects_pct)) if (v >= 3 && !MODEL_KINDS.has(k)) tags += `<span class="tag ${k === "shake" ? "r" : k === "turn" ? "o" : "y"}">${DEF[k]?.label || k} ${v}%</span>`;
   } else tags += `<span class="tag">не проверен</span>`;
   if (!c.has_srt) tags += `<span class="tag">без SRT</span>`;
   li.innerHTML = `<img loading="lazy" src="/api/thumb?path=${enc(c.path)}&t=2"><div class="ci"><div class="cn">${c.name}</div><div class="cs">${tags}</div></div>`;
@@ -143,7 +145,11 @@ const DEF = {
   shake: { label: "тряска", color: "--shake" }, turn: { label: "поворот", color: "--turn" },
   overexposed: { label: "засвет", color: "--over" }, exposure_jump: { label: "скачок экспозиции", color: "--over" },
   underexposed: { label: "провал в тени", color: "--blur" }, blur: { label: "мыло", color: "--blur" },
+  low_aesthetic: { label: "некрасиво (CLIP)", color: "--model" }, no_match: { label: "не по запросу (CLIP)", color: "--model" },
+  object_excluded: { label: "лишний объект (YOLO)", color: "--model" }, object_missing: { label: "нет нужного объекта (YOLO)", color: "--model" },
 };
+const MODEL_KINDS = new Set(["low_aesthetic", "no_match", "object_excluded", "object_missing"]);
+const segsFrom = (a) => (a ? a.segments.map((s) => ({ ...s, on: !s.reject })) : []);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 async function openClip(path) {
@@ -160,8 +166,10 @@ async function openClip(path) {
   setSource();
   const a = c.analysis;
   $("#noAnalysis").hidden = !!a; $("#panels").hidden = !a;
-  updateAnalyzeButton();
-  state.segs = a ? a.segments.map((s) => ({ ...s, on: true })) : [];
+  updateAnalyzeButton(); updateModelsButtons();
+  const errs = Object.entries(a?.model_errors || {});
+  $("#mMsg").textContent = errs.length ? "Ошибки моделей для этого клипа: " + errs.map(([k, v]) => `${k}: ${v}`).join("; ") : "";
+  state.segs = segsFrom(a);
   renderSegs(); renderDefects(); renderThresholds(); drawTimeline();
 }
 function setSource() {
@@ -183,7 +191,7 @@ function drawTimeline() {
   ctx.clearRect(0, 0, W, H);
   const x = (t) => (t / dur) * W;
   // полосы: сегменты (верх), дефекты (ряды), графики
-  const rows = [["segments", 0, 18], ["shake", 22, 10], ["turn", 34, 10], ["over", 46, 10], ["blur", 58, 10]];
+  const rows = [["segments", 0, 18], ["shake", 22, 10], ["turn", 34, 10], ["over", 46, 10], ["blur", 58, 10], ["model", 70, 10]];
   ctx.font = "10px sans-serif"; ctx.fillStyle = css("--muted");
   if (a) {
     for (const s of state.segs) {
@@ -191,12 +199,12 @@ function drawTimeline() {
       ctx.fillRect(x(s.start), 2, Math.max(2, x(s.end) - x(s.start)), 16);
     }
     for (const d of a.defects) {
-      const row = d.kind === "shake" ? rows[1] : d.kind === "turn" ? rows[2] : (d.kind === "overexposed" || d.kind === "exposure_jump") ? rows[3] : rows[4];
+      const row = d.kind === "shake" ? rows[1] : d.kind === "turn" ? rows[2] : (d.kind === "overexposed" || d.kind === "exposure_jump") ? rows[3] : MODEL_KINDS.has(d.kind) ? rows[5] : rows[4];
       ctx.fillStyle = css(DEF[d.kind]?.color || "--muted");
       ctx.fillRect(x(d.start), row[1], Math.max(2, x(d.end) - x(d.start)), row[2]);
     }
     // графики тряски и панорамы, нормированные по порогу (линия порога = 1)
-    const th = a.thresholds, top = 72, h = H - top - 4;
+    const th = a.thresholds, top = 84, h = H - top - 4;
     const plot = (key, norm, color) => {
       const v = a[key]; if (!v) return;
       ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.beginPath();
@@ -235,9 +243,10 @@ function renderSegs() {
   state.segs.forEach((s, i) => {
     const tr = document.createElement("tr"); if (state.loopSeg === s) tr.className = "playing";
     const cls = s.score >= 80 ? "hi" : s.score >= 60 ? "mid" : "lo";
+    if (s.reject) tr.classList.add("rejected");
     tr.innerHTML = `<td><input type="checkbox" ${s.on ? "checked" : ""}></td><td>${i + 1}</td>
       <td><input type="number" step="0.1" value="${s.start.toFixed(1)}"></td><td><input type="number" step="0.1" value="${s.end.toFixed(1)}"></td>
-      <td class="mono">${(s.end - s.start).toFixed(1)}с</td><td class="score ${cls}">${s.score ?? "—"}</td>
+      <td class="mono">${(s.end - s.start).toFixed(1)}с</td><td class="score ${cls}">${s.score ?? "—"}</td><td class="mdl">${modelCell(s)}</td>
       <td><button title="Проиграть по кругу">▶</button> <button title="Удалить">✕</button></td>`;
     const [chk, st, en] = tr.querySelectorAll("input");
     chk.onchange = () => { s.on = chk.checked; drawTimeline(); updSummary(); };
@@ -249,6 +258,18 @@ function renderSegs() {
     tb.append(tr);
   });
   updSummary(); drawTimeline();
+}
+function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+function modelCell(s) {
+  const b = [];
+  if (s.aesthetic != null) b.push(`<span class="mb" title="Эстетика CLIP, из 10">★ ${s.aesthetic}</span>`);
+  if (s.match != null) b.push(`<span class="mb" title="Совпадение с запросом CLIP">≈ ${s.match}%</span>`);
+  if (s.objects) b.push(...Object.entries(s.objects).slice(0, 4).map(([k, v]) => `<span class="mb o" title="Объекты YOLO (макс. в кадре)">${esc(k)}${v > 1 ? " ×" + v : ""}</span>`));
+  if (s.vlm) b.push(`<span class="mb v" title="${esc((s.vlm.tags || []).join(", "))}">VLM ${s.vlm.score}</span>`);
+  let html = b.join(" ") || `<span class="muted">—</span>`;
+  if (s.vlm?.description) html += `<div class="vlm-d">${esc(s.vlm.description)}</div>`;
+  if (s.reject) html += `<div class="rej">снят: ${esc(s.reject)}</div>`;
+  return html;
 }
 function updSummary() {
   const on = state.segs.filter((s) => s.on);
@@ -338,6 +359,13 @@ const TH_GROUPS = [
   { title: "Мыло", color: "--blur", items: [
     { k: "blur_rel", label: "Резкость ниже", unit: "× медианы клипа", step: 0.05, hint: "Кадр мыльный, если резкость меньше этой доли от обычной для клипа" },
   ] },
+  { title: "Модели", color: "--model", models: true, items: [
+    { k: "aesthetic_min", label: "Эстетика CLIP ниже", unit: "из 10 (0 — выкл)", step: 0.5, series: "aesthetic", hint: "Участок считается некрасивым, если оценка CLIP ниже. Типично: 4.5–5.5" },
+    { k: "match_min", label: "Совпадение с запросом ниже", unit: "% (0 — выкл)", step: 5, series: "match", hint: "Только если задан текстовый запрос в «Анализ моделями»" },
+    { k: "objects_require", label: "Нужен объект", text: true, placeholder: "boat, person", hint: "YOLO: в кадре должен быть хотя бы один из этих классов (COCO, через запятую)" },
+    { k: "objects_exclude", label: "Без объектов", text: true, placeholder: "person, car", hint: "YOLO: участки с этими классами — брак (например, люди без релиза для стока)" },
+    { k: "vlm_min", label: "Оценка VLM ниже", unit: "из 10 (0 — выкл)", step: 0.5, hint: "Сегменты с оценкой VLM ниже снимаются с отбора (остаются в списке выключенными)" },
+  ] },
   { title: "Сегменты для стоков", color: "--good", items: [
     { k: "min_len", label: "Минимальная длина", unit: "с", step: 0.5 },
     { k: "max_len", label: "Максимальная длина", unit: "с", step: 1 },
@@ -353,14 +381,18 @@ function renderThresholds() {
     sec.innerHTML = `<div class="th-title"><span class="dot" style="background:var(${g.color})"></span>${g.title}</div>`;
     for (const it of g.items) {
       const row = document.createElement("div"); row.className = "th-row"; row.title = it.hint || "";
-      const val = it.pct ? +(th[it.k] * 100).toFixed(3) : th[it.k];
-      row.innerHTML = `<div class="th-l"><span class="th-name"></span><span class="th-now mono" data-series="${it.series || ""}" data-pct="${it.pct ? 1 : 0}"></span></div>
+      const val = it.text ? (th[it.k] ?? "") : it.pct ? +(th[it.k] * 100).toFixed(3) : (th[it.k] ?? 0);
+      row.innerHTML = it.text
+        ? `<div class="th-l"><span class="th-name"></span></div><div class="th-in"><input type="text" class="th-text" list="cocoList" spellcheck="false"></div>`
+        : `<div class="th-l"><span class="th-name"></span><span class="th-now mono" data-series="${it.series || ""}" data-pct="${it.pct ? 1 : 0}"></span></div>
         <div class="th-in"><input type="number" step="${it.step}" min="0"><span class="th-u">${it.unit}</span></div>`;
       row.querySelector(".th-name").textContent = it.label;
       const inp = row.querySelector("input"); inp.value = val; inp.dataset.k = it.k; inp.dataset.pct = it.pct ? 1 : 0;
-      const def = it.pct ? +(defaults[it.k] * 100).toFixed(3) : defaults[it.k];
-      if (+val !== +def) inp.classList.add("changed");
-      inp.addEventListener("input", () => { inp.classList.toggle("changed", +inp.value !== +def); $("#thMsg").textContent = "Изменено — нажмите «Применить к клипу»."; });
+      if (it.text) { inp.dataset.text = 1; inp.placeholder = it.placeholder || ""; }
+      const def = it.text ? (defaults[it.k] ?? "") : it.pct ? +(defaults[it.k] * 100).toFixed(3) : (defaults[it.k] ?? 0);
+      const differs = () => (it.text ? inp.value.trim() !== def : +inp.value !== +def);
+      if (differs()) inp.classList.add("changed");
+      inp.addEventListener("input", () => { inp.classList.toggle("changed", differs()); $("#thMsg").textContent = "Изменено — нажмите «Применить к клипу»."; });
       sec.append(row);
     }
     box.append(sec);
@@ -370,7 +402,7 @@ function renderThresholds() {
 }
 function readThresholds() {
   const out = {};
-  document.querySelectorAll("#thresholds input").forEach((i) => (out[i.dataset.k] = i.dataset.pct === "1" ? +i.value / 100 : +i.value));
+  document.querySelectorAll("#thresholds input").forEach((i) => (out[i.dataset.k] = i.dataset.text ? i.value.trim() : i.dataset.pct === "1" ? +i.value / 100 : +i.value));
   return out;
 }
 // значение показателя для кадра под курсором
@@ -380,12 +412,13 @@ function updateThNow() {
   document.querySelectorAll("#thresholds .th-now").forEach((el) => {
     const arr = a && el.dataset.series && a[el.dataset.series];
     const v = arr ? arr[i] : null;
+    if (v != null && typeof v === "object") { el.textContent = ""; return; }
     el.textContent = v == null ? "" : "сейчас " + (el.dataset.pct === "1" ? (v * 100).toFixed(1) : Math.abs(v).toFixed(v < 10 ? 2 : 1));
   });
 }
 $("#resegment").onclick = async () => {
   const r = await api("/api/resegment", { paths: [state.clip.path], thresholds: readThresholds() });
-  state.clip.analysis = r.analysis; state.segs = r.analysis.segments.map((s) => ({ ...s, on: true }));
+  state.clip.analysis = r.analysis; state.segs = segsFrom(r.analysis);
   renderSegs(); renderDefects(); renderThresholds();
   $("#thMsg").textContent = `Готово: ${r.analysis.segments.length} сегм., ${r.analysis.defects.length} участков брака.`;
   if (state.dir?.path) browse(state.dir.path);
@@ -402,6 +435,64 @@ $("#thReset").onclick = async () => {
   renderThresholds();
   $("#thMsg").textContent = "Заводские значения восстановлены. Нажмите «Применить к клипу», чтобы пересчитать этот клип.";
 };
+
+// ---------------- анализ нейросетями ----------------
+// Настройки моделей хранятся на сервере (settings.json) и применяются ко всем новым анализам.
+const COCO = "person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush".split(",");
+(() => { const dl = document.createElement("datalist"); dl.id = "cocoList"; for (const c of COCO) dl.append(new Option(c)); document.body.append(dl); })();
+
+function readModels() {
+  const m = { ...state.cfg.models };
+  document.querySelectorAll("#modelsPane [data-m]").forEach((el) => {
+    const k = el.dataset.m;
+    m[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value.trim();
+  });
+  if (!m.vlm_prompt) m.vlm_prompt = state.cfg.default_vlm_prompt;
+  return m;
+}
+function renderModels(st) {
+  const m = st?.settings || state.cfg.models;
+  document.querySelectorAll("#modelsPane [data-m]").forEach((el) => {
+    const v = m[el.dataset.m];
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
+  });
+  if (!st) return;
+  const dev = st.torch.installed ? (st.torch.cuda ? `GPU: ${st.torch.device}` : "PyTorch без CUDA — CPU, медленно") : "";
+  const line = (ok, okText, badText) => `<span class="ms ${ok ? "ok" : "bad"}">${ok ? okText : badText}</span>`;
+  $("#mClipSt").innerHTML = line(st.clip.available, dev || "готово", `нет пакетов: ${st.clip.missing.join(", ")}`);
+  $("#mYoloSt").innerHTML = line(st.yolo.available, dev || "готово", "нет пакета: ultralytics");
+  const vm = st.vlm.models.filter((x) => /vl|llava|gemma3|minicpm-v|moondream|vision|pixtral|mistral-small3/i.test(x));
+  $("#mVlmSt").innerHTML = !st.vlm.available ? line(false, "", `Ollama не отвечает: ${esc(m.ollama_url)}`)
+    : st.vlm.has_model ? line(true, `Ollama: ${esc(m.vlm_model)} есть`, "")
+    : line(false, "", `в Ollama нет ${esc(m.vlm_model)} — ollama pull ${esc(m.vlm_model)}`);
+  const dl = $("#vlmList"); dl.innerHTML = ""; for (const x of (vm.length ? vm : st.vlm.models)) dl.append(new Option(x));
+  for (const [id, ok] of [["#mClip", st.clip.available], ["#mYolo", st.yolo.available], ["#mVlm", st.vlm.available]]) $(id).closest(".m-block").classList.toggle("off", !ok);
+  updateModelsButtons();
+}
+function updateModelsButtons() {
+  const any = ["#mClip", "#mYolo", "#mVlm"].some((id) => $(id).checked);
+  $("#mRun").disabled = !any || !state.clip;
+  $("#mRunFolder").disabled = !any || !state.dir?.path;
+}
+async function refreshModelsStatus() {
+  try { renderModels(await api("/api/models/status")); } catch (e) { $("#mMsg").textContent = "Статус моделей: " + e.message; }
+}
+document.querySelectorAll("#modelsPane [data-m]").forEach((el) => el.addEventListener("input", () => { $("#mMsg").textContent = "Изменено — нажмите «Сохранить», чтобы применять к новым анализам."; updateModelsButtons(); }));
+$("#mSave").onclick = async () => {
+  const r = await api("/api/models", { settings: readModels() });
+  state.cfg.models = r.settings; renderModels(r);
+  $("#mMsg").textContent = r.settings.clip_enabled || r.settings.yolo_enabled || r.settings.vlm_enabled
+    ? "Сохранено: включённые модели будут работать при каждом анализе." : "Сохранено: модели выключены, анализ только по порогам.";
+};
+async function runModels(body) {
+  const r = await api("/api/models/run", { ...body, settings: readModels() });
+  $("#mMsg").textContent = r.jobs.length ? `Запущено: ${r.stages.join(", ")} (${r.jobs.length} клип.). Прогресс — в «Очереди».` : "Клип уже в очереди.";
+  if (state.clip && body.paths?.includes(state.clip.path)) { state.analyzing.add(state.clip.path); updateAnalyzeButton(); }
+  pollJobs();
+}
+$("#mRun").onclick = () => runModels({ paths: [state.clip.path] }).catch((e) => ($("#mMsg").textContent = e.message));
+$("#mRunFolder").onclick = () => runModels({ folder: state.dir.path }).catch((e) => ($("#mMsg").textContent = e.message));
+$("#mRefresh").onclick = refreshModelsStatus;
 
 // ---------------- анализ / экспорт / задачи ----------------
 // Кнопка «Анализировать» зависит от того, идёт ли анализ именно открытого клипа
@@ -450,6 +541,7 @@ async function pollJobs() {
     const name = j.kind === "analyze" ? "анализ " + j.title.split("/").pop() : "экспорт " + j.title;
     const st = { queued: "в очереди", running: "идёт…", done: "готово", error: "ошибка" }[j.status];
     li.innerHTML = `<span class="st ${j.status}">${st}</span>${name}` +
+      (j.status === "running" && j.log.length ? `<div class="file">${esc(j.log[j.log.length - 1])}</div>` : "") +
       (j.error ? `<div class="err">${j.error.slice(0, 300)}</div>` : "") +
       (j.result?.file ? `<div class="file" title="${j.result.file}">${j.result.file.split("/").pop()} · ${(j.result.size / 1e6).toFixed(1)} МБ</div>` : "");
     ul.append(li);
@@ -457,7 +549,8 @@ async function pollJobs() {
   // анализ закончился — обновим список и открытый клип
   if ((lastActive && active < lastActive) || finished.length) {
     if (state.dir?.path) browse(state.dir.path);
-    if (state.clip && !state.clip.analysis) {
+    if (state.clip && finished.includes(state.clip.path)) openClip(state.clip.path);
+    else if (state.clip && !state.clip.analysis) {
       const c = await api(`/api/clip?path=${enc(state.clip.path)}`);
       if (c.analysis) openClip(state.clip.path);
     }
@@ -710,6 +803,7 @@ const under = (p, root) => p === root || p.startsWith(root.replace(/\/+$/, "") +
     if (gl && savedLut && state.cfg.luts.includes(savedLut)) { $("#lut").value = savedLut; loadLut(savedLut).catch((e) => showError("LUT: " + e.message)); }
     loop();
     renderOutSpec();
+    renderModels(null); refreshModelsStatus();
   } catch (e) { showError(e.message); }
   // сохранённая папка могла быть убрана из исходников — тогда открываем первый корень
   const saved = localStorageGet("dir");
